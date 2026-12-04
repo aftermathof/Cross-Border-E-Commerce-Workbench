@@ -2,10 +2,10 @@
   "candidates": [
     {
       "themeKey": "用于相同收益去重的短中文主题",
-      "point": "有据可写的候选说法",
+      "point": "可写项填有据的卖点；待核实项填一个本品是否……？的问题",
       "feature": "本品功能或参数",
       "needType": "痛点",
-      "painpoint": "买家在什么条件下遇到什么障碍或期待怎样的体验",
+      "painpoint": "买家在什么使用场景下遇到什么具体问题，或额外称赞了怎样的便利或体验",
       "userQuestion": "一个明确的购前问题。来源不足时使用归纳问题",
       "decisionStage": "痛点",
       "evidenceType": "数据",

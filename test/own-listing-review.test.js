@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { exampleTitle, examplePoints, exampleDescription } from './fixtures/listing-material.js';
-import { reviewOwnListing } from '../skills/case-library/category-review.js';
+import { archivedChanges, reviewOwnListing } from '../skills/case-library/category-review.js';
 
 test('无快照旧回执遇到不同入库版本时，保存该栏缺口，保留正式库原文', async () => {
   const {runCaseWorkflow} = await import('../skills/workflow/case-actions.js');
@@ -109,6 +109,7 @@ test('已同步的历史复盘补录每轮真实优化原话、前后版本与�
   assert.equal(methods.length,2);
   assert.ok(current.methodStored);
   assert.equal(methods[1].id,id);
+  assert.deepEqual(methods[1].changes,['用户输入prompt：'+exact,'Excel 输入']);
   assert.equal(methods[1].revisions,undefined);
   history[1].feedback='补充已确认型号和适配范围';
   await run();
@@ -116,6 +117,20 @@ test('已同步的历史复盘补录每轮真实优化原话、前后版本与�
   assert.equal(methods.length,3);
   assert.equal(requests[2].revisions[1].userPrompt,history[1].feedback);
   assert.deepEqual(book.sheets.本品复盘.map(r=>r.id),[id]);
+});
+
+test('候选确认后重新生成五点，首稿留空，旧链路和显式来源均保留本次改动原因', () => {
+  const row = (text,version,attrs={})=>({text,version,...attrs});
+  const first=row('一','a'), second=row('二','b'), third=row('三','c',{generatedFrom:'selling'});
+  const history=[{version:1,reference:'五点:current',source:'Codex CLI · 文案生成',after:first},
+    {version:3,reference:'阶段:selling',after:{status:'confirmed'}},
+    {version:4,reference:'五点:current',source:'Codex CLI · 文案生成',before:first,after:second},
+    {version:8,reference:'五点:current',source:'Codex CLI · 文案生成',before:second,after:third}];
+  for (const [draft,revision,reasons] of [[first,1,[]],[second,4,['同步上一步']],[third,8,['同步上一步']]]) {
+    const snapshot={id:'own',versionId:'t@1/'+draft.version+'@'+revision+'/d@1',bullets:[draft.text]};
+    const book={id:'p',sheets:{版本记录:history,案例引用:[{kind:'own',caseId:'own',status:'已入库'}]}};
+    assert.deepEqual(archivedChanges(book,snapshot,'bullets'),reasons);
+  }
 });
 
 test('一键入库后逐栏复盘，同次重试不新增记录，改价和补链接更新同一张表', async t => {

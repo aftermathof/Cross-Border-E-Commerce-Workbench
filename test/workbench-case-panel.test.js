@@ -100,7 +100,7 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
   const savedLabel = notice.getByText('本项目曾将此稿入库', {exact:true});
   await panel.waitFor();
   assert.equal(await notice.count(),0);
-  assert.deepEqual(await panel.locator('dt').allTextContents(), ['品类','价格','标题','五点','详细描述','商品链接（可选）']);
+  assert.deepEqual(await panel.locator('dt').allTextContents(), ['品类','价格','标题','五点描述','详细描述','商品链接（可选）']);
   assert.match(await panel.locator('dd').nth(0).innerText(), /MLB5412/);
   assert.equal(await panel.locator('dd').nth(1).innerText(), '189 BRL');
   assert.equal(await panel.locator('dd').nth(2).innerText(), exampleTitle.text);

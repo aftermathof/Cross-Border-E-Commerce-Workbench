@@ -131,7 +131,9 @@ test('竞品逐条入库，按精简字段归档，重试只保留一个商品',
   const { dir, options, run } = await sandbox(t);
   const image1 = join(dir, 'wide.bmp'), image2 = join(dir, 'tall.bmp');
   await writeFile(image1, bmp(800, 400)); await writeFile(image2, bmp(400, 800));
-  const input = { ...base, description:'Desk or travel use\nTwo settings.', gaps: {}, images: [
+  const input = { ...base, offerId:'offer-123', selectedVariants:['Blue'],
+    salesEvidence:{...base.salesEvidence,unit:'下限',scope:'商品链接',capturedAt:'2026-12-04'},
+    description:'Desk or travel use\nTwo settings.', gaps: {}, images: [
     { path: image1, role: 'gallery' }, { path: image2, role: 'detail' }] };
   const inspectLayout = file => execFileSync(process.env.WORKBENCH_PYTHON || 'python', ['-X','utf8','-c', [
     'from openpyxl import load_workbook',
@@ -144,7 +146,8 @@ test('竞品逐条入库，按精简字段归档，重试只保留一个商品',
     'assert [s[a].fill.fgColor.rgb[-6:] for a in ["A1","A2","A3"]] == ["153452","C0E6F5","FFFFFF"]',
     'fields={label:value for label,value in s.iter_rows(max_col=2,values_only=True) if label}',
     'assert fields["末级类目"]=="Ventilador portátil / 手持风扇" and fields["标题"]=="Portable fan" and "详细描述" not in fields',
-    'assert fields["销量"]==1000 and fields["销量原文"]=="1K+ bought in past month" and fields["销量周期"]=="30d" and fields["销量证据位置"]=="页面销售标记 A"',
+    'assert list(fields)==["来源站点","适用市场","末级类目","在售链接","实际价格","标题","五点描述","所选规格"]',
+    'assert fields["所选规格"]=="Blue"',
     'assert all(c.value not in ["P1","B000000123","MLB123"] for c in cells)',
     'assert [im.anchor._from.row for im in s._images] == sorted(im.anchor._from.row for im in s._images)',
     'assert all(s.row_dimensions[im.anchor._from.row+1].height >= im.height*.75 for im in s._images)',
@@ -154,6 +157,9 @@ test('竞品逐条入库，按精简字段归档，重试只保留一个商品',
   await assert.rejects(access(options.casesDir));
   const saved = await run('archiveCompetitor', input);
   inspectLayout(saved.workbookPath);
+  const archived = (await run('list',base)).cases[0];
+  assert.equal(archived.offerId,input.offerId);
+  assert.deepEqual(archived.salesEvidence,input.salesEvidence);
   assert.equal(saved.duplicate, false); assert.match(saved.workbookPath, /巴西[\\/]Ventilador portátil_手持风扇\.xlsx$/u);
   assert.equal((await run('archiveCompetitor', input)).duplicate, true);
   const zip = await JSZip.loadAsync(await readFile(saved.workbookPath));
@@ -358,6 +364,8 @@ test('本品新版只更新该商品页，迟到的旧请求不能回滚，逐�
   const method = {id:'review-1',caseId:updated.id,projectId:'P',version:'v1',stage:'title',
     changes:['调整顺序'],suggestions:['按场景排序'],gaps:[],historyStatus:'已关联改稿',url:base.url};
   const upsert = entry => run('methodUpsert',{...base,method:entry});
+  // A late review of an older archive must stay below the newer version.
+  await upsert({...method,id:'review-3',version:'v3'});
   await upsert(method);
   await upsert({...method,suggestions:['保留先主体后场景']});
   await upsert({...method,id:'review-3',version:'v3'});
@@ -368,18 +376,19 @@ test('本品新版只更新该商品页，迟到的旧请求不能回滚，逐�
   assert.equal(inventory.cases[0].versionId,'v3');
   assert.equal(inventory.cases[0].validation,undefined);
   assert.equal(inventory.methods.length,3);
-  assert.deepEqual(inventory.methods[0].suggestions,['保留先主体后场景']);
+  assert.deepEqual(inventory.methods.find(row=>row.id==='review-1').suggestions,['保留先主体后场景']);
   assert.deepEqual((await run('methodList',{...base,market:'mx'})).methods,[]);
   assert.deepEqual((await run('methodList',{...base,categoryId:'MLB999'})).methods,[]);
   execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-X','utf8','-c',[
     'from openpyxl import load_workbook','import sys',
     'w=load_workbook(sys.argv[1]); assert w.sheetnames==[sys.argv[2],"迭代方法论"]',
     's=w.active; labels=[row[0] for row in s.iter_rows(max_col=1,values_only=True)]',
-    'assert labels==["末级类目","实际折后价","标题","五点描述","详细描述","在售链接"]',
-    'assert s["B1"].value=="Ventilador portátil / 手持风扇" and s["B2"].value=="90 BRL" and s["B3"].value=="最终标题 v3" and s["B6"].hyperlink.target.endswith("MLB-12345678-fan")',
-    'assert s["B4"].value=="要点 v3" and s["B5"].value=="详细描述 v3"',
-    'assert [c.value for c in w["迭代方法论"][1][:7]]==["项目","商品","栏目","优化原因与改动","可复用做法与适用条件","证据缺口","改稿记录"]',
-    'assert w["迭代方法论"].sheet_state=="visible" and w["迭代方法论"]["E2"].value=="保留先主体后场景"; w.close()'
+    'assert labels==["适用市场","末级类目","价格","标题","五点描述","详细描述","在售链接"]',
+    'assert s["B1"].value=="巴西" and s["B2"].value=="Ventilador portátil / 手持风扇" and s["B3"].value=="90 BRL" and s["B4"].value=="最终标题 v3" and s["B7"].hyperlink.target.endswith("MLB-12345678-fan")',
+    'assert s["B5"].value=="要点 v3" and s["B6"].value=="详细描述 v3"',
+    'm=w["迭代方法论"]; assert [c.value for c in m[1][:6]]==["项目","版本","商品","栏目","优化原因与改动","可复用做法与适用条件"] and m.column_dimensions["G"].hidden',
+    'assert [(r[1],r[3],r[5]) for r in list(m.values)[1:]]==[("V2（最新版）","标题","按场景排序"),("V1","标题","保留先主体后场景"),("V1（最新版）","五点描述","按场景排序")]',
+    'assert m.sheet_state=="visible"; w.close()'
   ].join('\n'), updated.workbookPath, updated.sheet]);
   await run('remove',{...base,id:updated.id});
   assert.equal((await run('list',base)).methods.length,3);

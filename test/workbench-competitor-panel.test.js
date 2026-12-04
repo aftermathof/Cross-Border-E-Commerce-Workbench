@@ -91,6 +91,9 @@ test('第二步竞品双语详情、键盘返焦和单条入库后刷新', {skip
     主图及轮播图:['https://m.media-amazon.com/images/I/demo.jpg'],页面要点:['Ponto um','Ponto dois'],详细描述:'Primeiro parágrafo.\nSegundo parágrafo.',
     中文译文:{标题:{source:'Secador '+id,text:'吹风机 '+id},页面要点:{source:['Ponto um','Ponto dois'],text:['要点一','要点二']}}
   }));
+  const ranking = 'https://www.mercadolivre.com.br/mais-vendidos/MLB5412#origin=pdp';
+  Object.assign(pages[1],{链接:'https://www.mercadolivre.com.br/secador/p/MLB9999?pdp_filters=item_id%3AMLB2222',
+    榜单证据位置:ranking,价格证据位置:ranking,榜单类目ID:'MLB5412',排名:7});
   await commitProject(created.file,{expectedRevision:created.revision,append:{官网竞品:pages}});
   const cases = (action,input) => runCaseAction(action,input,{casesDir:join(root,'cases')});
   const inventory = () => cases('list',{market:'br',categoryId:'MLB5412'});
@@ -159,6 +162,8 @@ test('第二步竞品双语详情、键盘返焦和单条入库后刷新', {skip
     updatePrompt.getByRole('button',{name:'确认更新入库'}).click()
   ]);
   const [latest] = (await inventory()).cases;
+  assert.equal(latest.priceUrl,ranking);
+  assert.deepEqual(latest.priceRanking,{url:ranking,categoryId:'MLB5412',rank:7});
   assert.equal(latest.price,82);
   assert.equal(latest.description,'Descrição atualizada.');
   assert.equal(latest.id,'mercadolibre:MLB2222');

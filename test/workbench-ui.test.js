@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -162,7 +163,10 @@ test(
     let titleCalls = 0;
     let pointsCalls = 0;
     let descCalls = 0;
+    let descriptionInput;
     const firstTitle = Promise.withResolvers();
+    const firstSelling = Promise.withResolvers();
+    const sellingRepair = Promise.withResolvers();
     const firstPoints = Promise.withResolvers();
     const firstDescription = Promise.withResolvers();
     const services = {
@@ -199,7 +203,11 @@ test(
             assert.equal(supplied.value,'220 V，已核对铭牌');
             assert.equal(supplied.evidence,undefined);
           }
-          if (titleCalls === 3) assert.ok(material.keywords.some(row => row.term === 'secador leve'));
+          if (titleCalls === 4) assert.ok(material.keywords.some(row => row.term === 'secador leve'));
+          if (material.feedback === '只调整标题措辞') {
+            titleCalls++;
+            return {...exampleTitle};
+          }
           if (material.previous) {
             assert.equal(material.previous.text, exampleTitle.text);
             assert.equal(material.feedback, '  把日常使用改为日常护理\n保留原有参数。  ');
@@ -210,7 +218,12 @@ test(
           titleCalls++;
           return {...exampleTitle,used:selectedUse(material)};
         }
+        if (prompt.includes('补全候选卖点缺失字段')) {
+          await sellingRepair.promise;
+          return {repairs:[{number:features.length+1,fields:{reason:'缺少独立证据'}}]};
+        }
         if (prompt.includes('提取本批卖点候选')) {
+          await firstSelling.promise;
           const material = materialFrom(prompt);
           return {candidates: [...features.map(([feature, benefit]) => {
             const fact = material.facts.find(row => row.value.includes(feature));
@@ -218,8 +231,8 @@ test(
             return {...exampleMapping(feature, feature), themeKey:feature, point:benefit, feature, benefit, priority:2,
               factIds:[fact.id], factQuotes:[{factId:fact.id,quote:feature}], reason:'本品资料已确认此功能'};
           }), {
-            ...exampleMapping('测试备选',''), themeKey:'测试备选', point:'测试备选', feature:'挂环',
-            benefit:'备选方向', factIds:[], reason:'缺少独立证据'
+            ...exampleMapping('测试备选',''), themeKey:'测试备选', point:'本品是否带有挂环？', feature:'挂环',
+            benefit:'备选方向', factIds:[]
           }]};
         }
         if (prompt.includes('JSON {points:[{text,zh,type:')) {
@@ -242,6 +255,7 @@ test(
         }
         if (prompt.includes('生成完整详细描述')) {
           const material = materialFrom(prompt);
+          descriptionInput = material.points;
           if (++descCalls === 1) await firstDescription.promise;
           assert.equal(material.sellingCandidates.length, 6);
           assert.equal(material.competitorDescriptions.length, 1);
@@ -373,13 +387,17 @@ test(
       const controls = await panel.locator(':scope > .field > span, :scope > .case-choice > summary, :scope > .confirmation-actions > button').allTextContents();
       assert.deepEqual(controls,outside ? labels.slice(0,-1) : labels);
       if (outside) {
-        const optimize = panel.locator('.right-actions > button');
         const desktop = page.viewportSize();
         for (const viewport of [desktop,{width:375,height:812}]) {
           await page.setViewportSize(viewport);
-          const [frame, key, upper] = await Promise.all([panel.boundingBox(),confirm.boundingBox(),optimize.boundingBox()]);
-          assert.ok(key.y >= frame.y + frame.height);
-          assert.ok(Math.abs((key.x + key.width) - (upper.x + upper.width)) < 1);
+          const layout = await confirm.evaluate(button => {
+            const panel = button.parentElement.previousElementSibling;
+            const key = button.getBoundingClientRect();
+            const upper = panel.querySelector('.right-actions > button').getBoundingClientRect();
+            return {gap: key.top - panel.getBoundingClientRect().bottom, rightOffset: key.right - upper.right};
+          });
+          assert.ok(layout.gap >= 0, `确认按钮在 ${viewport.width}px 宽度下与文案框重叠 ${-layout.gap}px`);
+          assert.ok(Math.abs(layout.rightOffset) < 1, `按钮右边缘在 ${viewport.width}px 宽度下相差 ${layout.rightOffset}px`);
         }
         await page.setViewportSize(desktop);
         assert.equal(await footer.evaluate(el => el === el.parentElement.lastElementChild),true);
@@ -418,10 +436,34 @@ test(
       assert.equal(requests.length,beforeJobs);
       assert.deepEqual(libraryReads.slice(beforeReads),['list']);
     };
+    async function reopenDuringJob(label, reload) {
+      const before = requests.length;
+      const progress = page.locator('#status').filter({hasText:label});
+      await progress.waitFor();
+      if (reload) {
+        await button('← 返回上一步').click();
+        await button('刷新页面').click();
+      }
+      else {
+        await page.locator('#nav-history').click();
+        await page.locator('.history-card a').first().click();
+      }
+      await progress.waitFor();
+      await heading('项目资料').waitFor({timeout:5000});
+      assert.equal(await page.locator('#steps').isVisible(),true);
+      assert.equal(await button('读入 Excel 修改').isDisabled(),true);
+      const back = button('← 返回上一步');
+      if (reload) {
+        assert.match(await page.locator('#steps [aria-current="step"]').innerText(), /产品信息/);
+        assert.equal(await back.count(),0);
+      } else assert.equal(await back.isEnabled(),true);
+      assert.equal(requests.length,before);
+    }
     async function checkGenerationProgress(savedStage, nextStage, gate) {
       const label = '正在生成' + nextStage;
       try {
         await page.locator('#status').filter({hasText:new RegExp('^' + label + '$')}).waitFor();
+        await reopenDuringJob(label, nextStage === '标题');
         const jobs = await (await page.request.get(new URL('/api/v2/projects', page.url()).href)).json();
         const active = jobs.find(project => project.job);
         assert.equal(active.progress, label);
@@ -436,6 +478,10 @@ test(
     await chooseReference('标题');
     await button('确认关键词并生成标题').click();
     await checkGenerationProgress('关键词', '标题', firstTitle);
+    await page.locator('#status').filter({hasText:/^$/}).waitFor({state:'attached'});
+    assert.match(await page.locator('#steps [aria-current="step"]').innerText(), /产品信息/);
+    await button('下一步 →').click();
+    await button('下一步 →').click();
     await heading('标题 · 待确认').waitFor();
     assert.equal(titleCalls, 1);
     assert.deepEqual(requests.find(request => request.action === 'confirm').data.selectedIds, [sampleId]);
@@ -469,12 +515,17 @@ test(
     assert.deepEqual(requests.slice(before).map(request => request.action), ['write']);
     assert.equal(await button('选择案例并生成五点描述').count(), 0);
     await button('确认标题').click();
+    try { await reopenDuringJob('正在提取候选卖点', false); }
+    finally { firstSelling.resolve(); }
+    try { await page.locator('#status').filter({hasText:'正在补全候选卖点缺失字段'}).waitFor(); }
+    finally { sellingRepair.resolve(); }
     await heading('候选卖点 · 待确认').waitFor();
     const sellingChips = page.locator('.selling-candidates button');
     assert.equal(await sellingChips.count(), 8);
     for (let i = 0; i < 7; i++) assert.equal(await sellingChips.nth(i).getAttribute('aria-pressed'), 'true');
-    const pending = sellingChips.filter({hasText:'测试备选'});
+    const pending = sellingChips.filter({hasText:'本品是否带有挂环？'});
     assert.equal(await page.getByText(/待核实候选/).count(), 0);
+    assert.equal(await pending.getAttribute('aria-pressed'), 'false');
     await pending.click();
     assert.equal(await pending.getAttribute('aria-pressed'), 'true');
     await pending.click();
@@ -502,8 +553,13 @@ test(
     assert.equal(await first.locator('.meter').innerText(), [...originalText.normalize('NFC')].length + ' / 120');
     const copyPoint = first.getByRole('button', {name:'复制第 1 条五点描述'});
     assert.equal(await copyPoint.textContent(), '复制');
+    const statusBeforeCopy = await page.locator('#status').textContent();
     await copyPoint.click();
+    assert.equal(await copyPoint.textContent(), '已复制');
+    assert.equal(await page.locator('#status').textContent(), statusBeforeCopy);
+    assert.equal(await pointRows.nth(1).locator('[data-copy]').textContent(), '复制');
     assert.equal(await page.evaluate(() => window.copiedDescription), originalText);
+    await copyPoint.filter({hasText:/^复制$/}).waitFor();
     assert.equal(pointsCalls, 1);
     assert.equal(await button('选择案例并生成五点描述').count(), 0);
     await page.getByLabel('继续优化').first().fill('突出冷风定型');
@@ -535,15 +591,79 @@ test(
     assert.match(await page.locator('#steps [aria-current="step"]').innerText(), /本品入库/);
     await button('← 返回上一步').click();
     await heading('详细描述 · 已确认').waitFor();
+    await button('刷新页面').click();
+    await heading('详细描述 · 已确认').waitFor();
     assert.equal(await heading('本品入库').count(), 0);
     await button('下一步 →').click();
     await heading('本品入库').waitFor();
+    const file = requests.find(request=>request.file).file;
+    const beforeTitleEdit = await readProject(file);
+    for (let i=0; i<4; i++) await button('← 返回上一步').click();
+    await page.getByLabel('继续优化').first().fill('只调整标题措辞');
+    await button('优化标题').click();
+    await heading('标题 · 待确认').waitFor();
+    await button('确认标题').click();
+    await heading('标题 · 已确认').waitFor();
+    const afterTitleEdit = await readProject(file);
+    assert.notEqual(beforeTitleEdit.sheets.标题[0].text,afterTitleEdit.sheets.标题[0].text);
+    assert.equal(afterTitleEdit.project.sellingContext,beforeTitleEdit.project.sellingContext);
+    for (const [stage,sheet] of [['selling','卖点提取'],['points','五点'],['description','详细描述']]) {
+      assert.deepEqual(afterTitleEdit.sheets[sheet],beforeTitleEdit.sheets[sheet]);
+      assert.deepEqual(afterTitleEdit.stages[stage],beforeTitleEdit.stages[stage]);
+    }
+    for (let i=0; i<4; i++) await button('下一步 →').click();
+    await heading('本品入库').waitFor();
+    assert.equal(await page.locator('section').filter({has:heading('本品入库')}).locator('dd').nth(2).innerText(),exampleTitle.text);
+    const listing = page.locator('section').filter({has:heading('本品入库')}).locator('dd');
+    async function importCopy(sheet, text, zh) {
+      execFileSync(process.env.WORKBENCH_PYTHON || 'python', ['-X','utf8','-c', `import sys
+from openpyxl import load_workbook
+w = load_workbook(sys.argv[1])
+r = next(r for r in w['生成链接内容'] if r[2].value == sys.argv[2] and '最新版' in r[1].value)
+r[3].value, r[4].value = sys.argv[3:5]
+w.save(sys.argv[1])`, file, sheet, text, zh]);
+      await button('读入 Excel 修改').click();
+    }
+    const excelTitle = exampleTitle.text.replace('no dia a dia','na rotina');
+    await importCopy('标题', excelTitle, exampleTitle.zh);
+    await heading('标题 · 待复核').waitFor();
+    await button('确认标题').click();
+    await heading('标题 · 已确认').waitFor();
+    const imported = await readProject(file);
+    for (const stage of ['selling','points','description'])
+      assert.deepEqual(imported.stages[stage],afterTitleEdit.stages[stage]);
+    assert.deepEqual(imported.sheets.卖点提取,afterTitleEdit.sheets.卖点提取);
+    for (let i=0; i<4; i++) await button('下一步 →').click();
+    await heading('本品入库').waitFor();
+    assert.equal(await listing.nth(2).innerText(),excelTitle);
+
+    const points = imported.sheets.五点.find(row=>row.id==='current');
+    const excelPoints = points.text.replace('Ajustado: ', '');
+    assert.notEqual(excelPoints,points.text);
+    await importCopy('五点', excelPoints, points.zh.replace('优化后：',''));
+    await heading('五点描述 · 待复核').waitFor();
+    await button('确认五点描述并重新生成详细描述').click();
+    await heading('详细描述 · 待确认').waitFor();
+    assert.equal(descCalls,3);
+    assert.equal(descriptionInput.text,excelPoints);
+    await button('确认详细描述').click();
+    await heading('本品入库').waitFor();
+    assert.deepEqual(await listing.nth(3).locator('li').allTextContents(),excelPoints.split('\n'));
+    assert.equal(await listing.nth(4).textContent(),exampleDescription.text);
+
+    const excelDescription = 'Antes de começar, leia as instruções. ' + exampleDescription.text;
+    await importCopy('详细描述', excelDescription, '开始前请阅读说明。' + exampleDescription.zh);
+    await heading('详细描述 · 待复核').waitFor();
+    await button('确认详细描述').click();
+    await heading('本品入库').waitFor();
+    assert.equal(await listing.nth(4).textContent(),excelDescription);
+    assert.equal(descCalls,3);
     await button('← 返回上一步').click();
     for (let i = 0; i < 4; i++) await button('← 返回上一步').click();
     await terms.fill('secador leve');
     await button('确认关键词并重新生成标题').click();
     await heading('标题 · 待确认').waitFor();
-    assert.equal(titleCalls, 4);
+    assert.equal(titleCalls, 5);
     await button('下一步 →').click();
     await heading('候选卖点 · 待复核').waitFor();
     await button('下一步 →').click();

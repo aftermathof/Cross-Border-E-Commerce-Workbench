@@ -1,4 +1,5 @@
 import { listingFacts, verifySpecifications } from '../../lib/listing-specifications.js';
+import { sellingConfirmationFacts } from '../selling-point-candidates/scripts/extract.js';
 import { validateTitle } from '../title-generation/engine.js';
 import { evaluate as validatePoints } from '../five-point-writing/scripts/validate.js';
 import { evaluate as validateDetails } from '../detailed-description/scripts/validate.js';
@@ -17,6 +18,7 @@ export function validateStoredCopy(book, stage, row) {
     verifySpecifications(title,material);
     return title;
   }
+  facts.push(...sellingConfirmationFacts((book.sheets.卖点提取 || []).filter(r=>r.batch === book.project.batch && !r.superseded)));
   material.title = book.sheets.标题?.find(item=>item.id==='current');
   if (stage === 'description') {
     material.points = book.sheets.五点?.find(item=>item.id==='current');

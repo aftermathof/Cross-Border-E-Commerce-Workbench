@@ -166,22 +166,22 @@ test('新版工作流保留失败来源并在补资料、标题、五点处等�
           ...exampleMapping(feature, i===0?'1600W':feature), themeKey:feature, point:feature, feature,
           benefit:['吹干头发','切换冷风整理头发','根据需要调节风量','便于悬挂收纳','集中风向'][i], factIds:[material.facts[0].id],
           priority:2, reason:'产品报告载明此项功能'})), {
-          ...exampleMapping('风速选择',''), themeKey:'风速使用', point:'关注风速选择',
+          ...exampleMapping('风速选择',''), themeKey:'风速使用', point:'本品是否支持调节风速？',
           feature:'调速', benefit:'选择出风强度', factIds:[], reason:'等待用户取舍'
         }]};
       }
       if (prompt.includes('JSON {points:[{text,zh,type:')) {
         const material = JSON.parse(prompt.split('\n').findLast(x => x.startsWith('{"product":')));
         assert.ok(!material.keywords.some(k => k.term === 'portátil'));
-        const pending = material.sellingCandidates.find(row => row.point === '关注风速选择');
+        const pending = material.sellingCandidates.find(row => row.point === '本品支持调节风速');
         const manual = material.sellingCandidates.find(row => row.point === '补充电压适配');
-        assert.equal(pending.matchConfirmedFacts, true);
+        assert.equal(material.facts.find(r=>r.id===pending.id).value,pending.point);
         assert.equal(manual.matchConfirmedFacts, true);
         return {
           points: [...material.sellingCandidates.filter(row => !row.matchConfirmedFacts).slice(0,4), manual].map((row,i) => ({
             text: 'Utilização ' + i,
             zh: '使用方法',
-            candidateId:row.id, factIds:row.matchConfirmedFacts ? [material.facts.at(-1).id] : row.factIds,
+            candidateId:row.id, factIds:row.matchConfirmedFacts ? [material.facts[0].id] : row.factIds,
             type: '使用方式'
           }))
         };
@@ -263,14 +263,14 @@ test('新版工作流保留失败来源并在补资料、标题、五点处等�
         'ws=wb["卖点提取"]; cells=list(ws.values); col=cells[0].index("候选卖点"); ' +
         'print(json.dumps([ws.sheet_state,[r[col] for r in cells[1:]]]))', b.file]);
       assert.equal(visible[0], 'visible');
-      assert.deepEqual(visible[1], ['功率','冷风','调速','挂环','集风嘴','关注风速选择']);
+      assert.deepEqual(visible[1], ['功率','冷风','调速','挂环','集风嘴','本品是否支持调节风速？']);
       assert.equal(b.sheets.五点.length, 0);
     }
   }
   assert.equal(b.project.flow, 'complete');
   assert.equal(b.sheets.详细描述.find(row => row.id === 'current').text, exampleDescription.text);
   assert.equal(b.sheets.卖点提取.filter(row => row.manual && row.active).length, 1);
-  assert.equal(b.sheets.卖点提取.find(row => row.point === '关注风速选择').active, true);
+  assert.equal(b.sheets.卖点提取.find(row => row.point === '本品是否支持调节风速？').active, true);
   assert.equal(b.sheets.卖点提取.find(row => row.point === '集风嘴').active, false);
   assert.ok(b.sheets.五点[0].points.some(point => point.candidateId.includes('/selling/manual/')));
   assert.deepEqual(b.sheets['案例引用'].filter(r => r.stage === 'description').map(r => [r.caseId,r.pointId]),

@@ -33,6 +33,7 @@ export function evaluate(raw, material = {}) {
     const candidate = candidates.get(raw.points[index].candidateId);
     if (!candidate || usedCandidates.has(candidate.id))
       throw Error('每条五点必须引用一个不同的已入选卖点编号。');
+    if (cited.some(id => candidates.has(id) && id !== candidate.id)) throw Error('只能引用当前卖点的用户确认。');
     if (!candidate.matchConfirmedFacts && cited.some(id => !candidate.factIds?.includes(id)))
       throw Error('本条事实编号须来自其入选卖点的支持证据。');
     usedCandidates.add(candidate.id);

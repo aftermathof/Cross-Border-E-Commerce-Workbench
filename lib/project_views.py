@@ -40,8 +40,9 @@ SELLING_COLUMNS_VERSION = "selling-columns-16"
 COPY_SPACING_VERSION = "copy-section-spacing-17"
 COPY_FEEDBACK_VERSION = "copy-feedback-source-18"
 CURRENT_COPY_VERSION = "current-copy-status-19"
-LAYOUT_VERSION = "bilingual-product-category-21"
-LIBRARY_STATUS_LAYOUTS = ("library-research-status-20", LAYOUT_VERSION)
+LAYOUT_VERSION = "selling-evidence-columns-22"
+BILINGUAL_PRODUCT_LAYOUTS = ("bilingual-product-category-21", LAYOUT_VERSION)
+LIBRARY_STATUS_LAYOUTS = ("library-research-status-20", *BILINGUAL_PRODUCT_LAYOUTS)
 PREVIOUS_PROMPT_LAYOUTS = (COPY_OPTIMIZATION_VERSION, SELLING_COLUMNS_VERSION, COPY_SPACING_VERSION)
 LISTING_CONTENT_LAYOUTS = (LISTING_CONTENT_VERSION, *PREVIOUS_PROMPT_LAYOUTS, COPY_FEEDBACK_VERSION, CURRENT_COPY_VERSION, *LIBRARY_STATUS_LAYOUTS)
 DIMENSION_LAYOUTS = (DIMENSIONS_VERSION, *LISTING_CONTENT_LAYOUTS)
@@ -58,7 +59,15 @@ REVIEWS, KEYWORDS, SELLING = "评论分析", "关键词提取", "卖点提取"
 SELECTED, RAW_REVIEWS = "竞品选取","评论原文"
 VIEWS = json.loads((EXCEL_SKILL/"templates"/"project-layout.json").read_text(encoding="utf-8"))
 # Published column contracts used to import hand-edited workbooks before migration.
-COPY_OPTIMIZATION_VIEWS = {**VIEWS, SELLING:[*VIEWS[SELLING],["状态",16],["是否采用",13],["批次",13]]}
+previous_selling_columns = []
+for column in VIEWS[SELLING]:
+    previous_selling_columns.append(column)
+    if column[0] == "用户问题":
+        previous_selling_columns.append(["问题来源",20])
+    elif column[0] == "解决方案":
+        previous_selling_columns.append(["证据类型",16])
+PREVIOUS_SELLING_VIEWS = {**VIEWS, SELLING:previous_selling_columns}
+COPY_OPTIMIZATION_VIEWS = {**PREVIOUS_SELLING_VIEWS, SELLING:[*previous_selling_columns,["状态",16],["是否采用",13],["批次",13]]}
 LISTING_CONTENT_VIEWS = {**COPY_OPTIMIZATION_VIEWS, COPY:[col for col in VIEWS[COPY] if col[0]!="用户优化提示词"]}
 DIMENSIONS_VIEWS = {**LISTING_CONTENT_VIEWS,
     SELECTED: [col for col in VIEWS[SELECTED] if col[0]!="入库状态"],
@@ -120,8 +129,10 @@ del GROUPS[LOG]
 
 
 def layout_views(version):
-    if version in (SELLING_COLUMNS_VERSION,COPY_SPACING_VERSION,COPY_FEEDBACK_VERSION,CURRENT_COPY_VERSION,*LIBRARY_STATUS_LAYOUTS):
+    if version == LAYOUT_VERSION:
         return VIEWS,GROUPS
+    if version in (SELLING_COLUMNS_VERSION,COPY_SPACING_VERSION,COPY_FEEDBACK_VERSION,CURRENT_COPY_VERSION,*LIBRARY_STATUS_LAYOUTS):
+        return PREVIOUS_SELLING_VIEWS,GROUPS
     if version==COPY_OPTIMIZATION_VERSION:
         return COPY_OPTIMIZATION_VIEWS,GROUPS
     if version==LISTING_CONTENT_VERSION:
@@ -325,7 +336,7 @@ def make_record(group,raw,state,version=LAYOUT_VERSION):
     def field(label,*keys):
         bind(rec,raw,label,*keys)
     if group=="项目信息":
-        v["资料项"] = (PRODUCT_FIELDS if version == LAYOUT_VERSION else PROJECT)[key]
+        v["资料项"] = (PRODUCT_FIELDS if version in BILINGUAL_PRODUCT_LAYOUTS else PROJECT)[key]
         rec.fields["内容"] = key
         v["内容"] = display(key,state["project"].get(key))
     elif group=="本品资料":
@@ -542,7 +553,7 @@ def selected_listings(state,version=LAYOUT_VERSION):
         primary = by_product[key][0][1]
         return bool(is_amazon_listing(primary, key, primary.get("平台")))
 
-    keys = sorted(by_product, key=amazon_last) if version==LAYOUT_VERSION else by_product
+    keys = sorted(by_product, key=amazon_last) if version in BILINGUAL_PRODUCT_LAYOUTS else by_product
     for key in keys:
         yield by_product[key]
 
@@ -811,7 +822,7 @@ def records(state,sheet,version=LAYOUT_VERSION):
         yield from research_snapshots(state)
     for group in groups[sheet]:
         if group=="项目信息":
-            rows = ([{"id":key} for key in PRODUCT_FIELDS] if version == LAYOUT_VERSION else
+            rows = ([{"id":key} for key in PRODUCT_FIELDS] if version in BILINGUAL_PRODUCT_LAYOUTS else
                     [{"id":key} for key in PROJECT if key in state["project"]])
         elif group=="项目状态":
             rows = [{"id":"flow"}]

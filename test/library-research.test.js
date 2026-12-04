@@ -89,6 +89,23 @@ test('仅当前库内商品参与去重，忽略历史排除记录并核对同�
   assert.ok(!actual.knownIds.includes('mercado:catalog:MLB9000'));
 });
 
+test('复用榜单卡片价时仍核对卡片、类目与价格来源，保留名次',async()=>{
+  const ranking='https://www.mercadolivre.com.br/mais-vendidos/MLB5412#origin=pdp';
+  const card={url:ranking,categoryId:'MLB5412',rank:7};
+  const make=(id,extra)=>makeCase(id,{priceUrl:ranking,priceRanking:card,...extra});
+  const cases=[make('MLB222'),make('MLB333',{priceRanking:{...card,categoryId:'MLB888'}}),
+    make('MLB444',{priceRanking:{...card,rank:21}}),make('MLB555',{priceUrl:link('MLB666')}),
+    make('MLB777',{url:link('MLB888')}),make('MLB999',{priceRanking:undefined})];
+  const result=await prepareLibraryResearch({book,cases:async()=>({cases}),ask:async prompt=>{
+    const {candidates}=JSON.parse(prompt.split('\n').at(-1));
+    assert.deepEqual(candidates.map(item=>item.key),['mercado:offer:MLB222']);
+    return {matches:[{id:candidates[0].key,reason:'同类商品'}]};
+  }});
+  assert.equal(result.rows[0].价格证据位置,ranking);
+  assert.equal(result.rows[0].排名,7);
+  assert.equal(productIdentity('mercado',ranking),'');
+});
+
 test('同目录中的报价独立，保留搜索卡片的报价定位，Amazon 用 ASIN',()=>{
   assert.equal(productIdentity('mercado',catalog),'mercado:catalog:MLB9000');
   for(const [id,suffix] of [['MLB111','?pdp_filters=item_id%3AMLB111'],['MLB222','#wid=MLB222&sid=search']]){

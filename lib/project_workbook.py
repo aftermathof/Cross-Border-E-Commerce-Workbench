@@ -520,9 +520,12 @@ def affected(stage, ref, before, after):
     return False
 
 
-def mark_review(state, changes):
-    for stage in state["stages"].values():
-        matches = [ref for ref,before,after in changes if affected(stage,ref,before,after)]
+def mark_review(state, changes, *, title_only=False):
+    for name,stage in state["stages"].items():
+        inputs = changes
+        if title_only and name in ("selling", "points", "description"):
+            inputs = [change for change in changes if change[0] != "标题:current"]
+        matches = [ref for ref,before,after in inputs if affected(stage,ref,before,after)]
         if matches:
             stage["status"] = "review"
             stage["reviewRefs"] = list(dict.fromkeys(stage.get("reviewRefs",[])+matches))
@@ -558,6 +561,7 @@ def reconciliation(wb, state):
         project = read_project_info(wb[INFO],old_project,state["labels"][INFO])
         projected_rows = None
     changes, touched = [], set()
+    edited_copy = []
     proposed = {}
     for key in dict.fromkeys([*old_project,*project]):
         before,after = old_project.get(key),project.get(key)
@@ -598,6 +602,8 @@ def reconciliation(wb, state):
                     stage = state["stages"].get(stage_key)
                     if stage:
                         stage["inputs"] = list(dict.fromkeys([*stage.get("inputs", []), *DEFAULT_INPUTS[stage_key]]))
+                        if row["id"] == "current":
+                            edited_copy.append(stage_key)
                 if any(row.get(k)!=prior.get(k) for k in ("text","zh","points")):
                     row["version"] = signature(dump([state["revision"]+1,sheet,row]).encode())[:32]
         deltas = row_changes(sheet,previous,rows)
@@ -607,7 +613,12 @@ def reconciliation(wb, state):
         state["sheets"][sheet] = rows
         touched.add(sheet)
     if changes:
-        mark_review(state,changes)
+        mark_review(state,changes,title_only="title" in edited_copy)
+        for key in edited_copy:
+            stage = state["stages"][key]
+            stage.update(status="review", excelEdited=True)
+            if key == "title":
+                stage["titleOnlyRevision"] = True
         history(state,"外部 Excel",changes)
         touched.add(HISTORY)
     return touched
@@ -736,10 +747,12 @@ def apply_commit(state, req):
         changes.append((f"{INFO}:{key}",old_project.get(key),value))
         old_project[key] = value
         touched.add(INFO)
-    mark_review(state,changes)
     stages = req.get("stages",{})
     if not isinstance(stages,dict) or not set(stages)<=set(STAGES):
         invalid("写作阶段无效。")
+    title_stage = stages.get("title")
+    title_only = isinstance(title_stage,dict) and title_stage.get("titleOnlyRevision") is True
+    mark_review(state,changes,title_only=title_only)
     for key,sheet in STAGES.items():
         if key not in stages:
             continue
@@ -758,6 +771,7 @@ def apply_commit(state, req):
             invalid(f"阶段 {key} 的 inputs 须为引用数组。")
         if entry["status"] != "review":
             entry.pop("reviewRefs",None)
+            entry.pop("excelEdited",None)
         entry["inputRevisions"] = {ref:input_revision(state,ref,changes) for ref in entry["inputs"]}
         state["stages"][key] = entry
         changes.append((f"阶段:{key}",previous,entry))

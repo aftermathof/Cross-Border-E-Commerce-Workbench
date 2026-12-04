@@ -283,6 +283,30 @@ w=load_workbook(sys.argv[1]); s=w['生成链接内容']; next(c for row in s for
   assert.equal((await book.readProject(p.file)).revision,updated.revision);
 });
 
+test('同时读回三栏时分别保留手改稿，确认标题后继续复核五点及详情',async t=>{
+  const p=await book.createProject(await setup(t));
+  const stages=Object.fromEntries(['keywords','title','selling','points','description'].map(key=>[key,{status:'confirmed'}]));
+  const sheets=['标题','五点','详细描述'];
+  await book.commitProject(p.file,{expectedRevision:p.revision,stages,
+    append:Object.fromEntries(sheets.map(sheet=>[sheet,[{id:'current',text:'Original',zh:'原稿'}]]))});
+  python(`import sys
+from openpyxl import load_workbook
+w=load_workbook(sys.argv[1])
+for row in w['生成链接内容']:
+    if row[3].value == 'Original':
+        row[3].value = 'Editado'
+w.save(sys.argv[1])`,p.file);
+  const merged=await book.readProject(p.file);
+  assert.equal(merged.stages.selling.status,'confirmed');
+  for (const stage of ['title','points','description']) assert.equal(merged.stages[stage].excelEdited,true);
+  const confirmed=await book.commitProject(p.file,{expectedRevision:merged.revision,stages:{title:{status:'confirmed'}}});
+  assert.equal(confirmed.stages.title.excelEdited,undefined);
+  assert.equal(confirmed.stages.points.excelEdited,true);
+  assert.equal(confirmed.stages.description.excelEdited,true);
+  for (const sheet of sheets)
+    assert.ok(confirmed.sheets.版本记录.some(r=>r.source==='外部 Excel' && r.reference===sheet+':current' && r.after.text==='Editado'));
+});
+
 test('八张可见表保留隐含证据；直接增删资料、新增关键词均可用',async t=>{
   const p=await book.createProject({...await setup(t),facts:[{id:'old',field:'将删除',value:'旧值'},{id:'keep',field:'材质',value:'钢',内部证据:{原始:'保留'}}]});
   const cursor=JSON.stringify({runId:'opaque-run',page:2,offset:4,signature:'opaque-signature'});
@@ -350,6 +374,41 @@ w.save(sys.argv[1])`,p.file);
   assert.equal(updated.sheets.卖点提取[0].decisionStage,'规格');
   assert.equal(updated.sheets.卖点提取[0].imageModule,'展示三档开关');
   assert.equal(updated.sheets.卖点提取[0].questionSource,'用户编辑');
+});
+
+test('卖点工作表升级时保留旧版手改、问题来源和证据类型，预览不改文件', async t => {
+  const p=await book.createProject(await setup(t));
+  const row={id:'s1',batch:p.project.batch,point:'后滤网可拆卸',userQuestion:'滤网怎么清理？',
+    questionSource:'买家评论原文',evidenceType:'工艺',proof:'旋下后盖可取出滤网',feature:'可拆滤网'};
+  await book.commitProject(p.file,{expectedRevision:p.revision,append:{卖点提取:[row]}});
+  const inspect = () => JSON.parse(python(`import json,sys
+from openpyxl import load_workbook
+w=load_workbook(sys.argv[1],read_only=True); s=w['卖点提取']
+print(json.dumps(dict(zip(*list(s.values)[:2])),ensure_ascii=False)); w.close()`,p.file));
+  function checkCurrent() {
+    const cells=inspect();
+    for (const hidden of ['问题来源','证据类型']) assert.ok(!Object.hasOwn(cells,hidden));
+    assert.equal(cells['用户问题'],row.userQuestion);
+    assert.equal(cells['本品证据原文'],row.proof);
+  }
+  checkCurrent();
+  restorePublishedLayout(p.file,'bilingual-product-category-21');
+  const old=inspect();
+  assert.equal(old['问题来源'],row.questionSource);
+  assert.equal(old['证据类型'],row.evidenceType);
+  python(`import sys
+from openpyxl import load_workbook
+w=load_workbook(sys.argv[1]); s=w['卖点提取']
+s.cell(2,next(c.column for c in s[1] if c.value=='解决方案')).value='旋下后盖取出滤网'
+w.save(sys.argv[1]); w.close()`,p.file);
+  const bytes=await readFile(p.file);
+  const expected={...row,feature:'旋下后盖取出滤网'};
+  assert.deepEqual((await book.readProject(p.file,{readOnly:true})).sheets.卖点提取,[expected]);
+  assert.deepEqual(await readFile(p.file),bytes);
+  const migrated=await book.readProject(p.file);
+  assert.deepEqual(migrated.sheets.卖点提取,[expected]);
+  checkCurrent();
+  assert.equal((await book.readProject(p.file)).revision,migrated.revision);
 });
 
 test('旧版工作簿先合并手改再迁移；只读预览保留源文件，反复打开版本稳定',async t=>{
@@ -556,7 +615,7 @@ w=load_workbook(sys.argv[1],read_only=True); s=w['卖点提取']
 labels=[c.value for c in s[1]]
 assert labels[-4:]==['取舍理由','__来源表','__定位','__分段']
 assert not {'状态','是否采用','批次'}.intersection(labels)
-assert w['_Workbench']['B1'].value=='bilingual-product-category-21'
+assert w['_Workbench']['B1'].value=='selling-evidence-columns-22'
 w.close()`,p.file);
   const bytes=await readFile(p.file);
   const reopened=await book.readProject(p.file);
@@ -672,7 +731,7 @@ print(json.dumps([table('竞品选取'),table('竞品分析')],ensure_ascii=Fals
   const [[selectionHeaders,...selected],[analysisHeaders,...matrix]]=view;
   assert.equal(selectionHeaders.at(-1),'入库状态');
   assert.ok(!analysisHeaders.includes('入库状态'));
-  assert.deepEqual(selected.map(row=>row.入库状态),['已入库','待入库','已从品类库移除']);
+  assert.deepEqual(selected.map(row=>[row.标题,row.入库状态]),[[sameTitle,'已入库'],['Modelo retirado','已从品类库移除'],[sameTitle,'待入库']]);
   const notApplicable='不适用（Amazon 不采集详细描述）';
   const local=['旅行便携款','Com alça\nCabo longo','带挂环\n长电线','Cabo de 2 metros.','电线长两米。'];
   const us=['旅行折叠款','Folding handle','手柄可折叠',notApplicable,notApplicable];
@@ -680,7 +739,7 @@ print(json.dumps([table('竞品选取'),table('竞品分析')],ensure_ascii=Fals
   const readColumns=(row,fields)=>fields.map(key=>row[key]);
   const analysisFields=['原标题（中文）','页面要点','页面要点（中文）',...details];
   const selectionFields=['标题（中文）','五点描述','五点描述（中文）',...details];
-  assert.deepEqual(selected.slice(0,2).map(row=>readColumns(row,selectionFields)),[local,us]);
+  assert.deepEqual(selected.filter(row=>row.标题===sameTitle).map(row=>readColumns(row,selectionFields)),[local,us]);
   assert.deepEqual(matrix.map(row=>[row.对比维度,...readColumns(row,analysisFields)]),
     [['电线',...local],['手柄',...us],['挂环',...local]]);
   const reopened=await book.readProject(saved.file);

@@ -83,9 +83,10 @@ export async function runCaseWorkflow(action, data, {book, save, cases, ask, pro
     return matching;
   }
 
-  async function syncMethod(row) {
+  async function syncMethod(row, snapshot) {
     const {id,caseId,version,stage,changes,suggestions,gaps,historyStatus,url} = row;
-    const method = {id,projectId:book.id,caseId,version,stage,changes,suggestions,gaps,historyStatus,url};
+    const method = {id,projectId:book.id,caseId,version,stage,changes,suggestions,gaps,historyStatus,url,
+      archiveRevision:snapshot.projectRevision};
     const hasContent = hasMethod(row);
     if (hasContent && row.methodStored && !row.emptyMethodCleanup) return row;
     if (!hasContent && !row.methodStored && !row.emptyMethodCleanup) return row;
@@ -115,7 +116,7 @@ export async function runCaseWorkflow(action, data, {book, save, cases, ask, pro
           issues.set(stage,label + '复盘失败：' + row.error);
           review.push(row);
         } else {
-          try { review.push(await syncMethod(row)); }
+          try { review.push(await syncMethod(row,snapshot)); }
           catch (error) {
             issues.set(stage,label + '复盘结果写入品类库失败：' + error.message);
             review.push(row);

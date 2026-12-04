@@ -1,3 +1,4 @@
+import { sellingCandidateChecked } from './selling-selection.js';
 import { supplementQuestions } from './supplement-questions.js';
 import { confirmAction } from './confirmation-dialog.js';
 import { translationListings, pendingFields } from './listing-translation.js';
@@ -118,9 +119,12 @@ function text(parent, v) {
   parent.append(el('pre', v));
 }
 function copyButton(parent, label, value) {
+  let resetTimer;
   const button = btn(parent, label, async () => {
     await navigator.clipboard.writeText(value);
-    status.textContent = '已复制到剪贴板。';
+    clearTimeout(resetTimer);
+    button.textContent = '已复制';
+    resetTimer = setTimeout(() => { button.textContent = label; }, 1500);
   });
   button.dataset.copy = '';
   return button;
@@ -140,6 +144,8 @@ function sellingCandidateLabel(candidate) {
   const point = candidate.point.trim();
   const benefit = candidate.benefit?.trim();
   const pending = candidate.status === '待核实' || point.startsWith('待核实');
+  if (pending && candidate.questionForPoint === point && candidate.confirmationQuestion) return candidate.confirmationQuestion;
+  if (pending && /(?:是否|能否|可否).+[？?]$/u.test(point)) return point;
   let label = point;
   if (benefit && benefit !== point) {
     if (pending) {
@@ -455,6 +461,9 @@ async function route() {
   if (hash.startsWith('#project/')) {
     const id = decodeURIComponent(hash.slice(9));
     here.project = id;
+    const entry = history.state;
+    if (entry?.project === id && Number.isInteger(entry.step) && entry.step >= 0 && entry.step < steps.length)
+      viewed = entry.step;
     setHeader(id, '', -1, 'history');
     status.textContent = '正在读取项目';
     const active = (await api('projects')).find(p => p.id === id);
@@ -465,7 +474,7 @@ async function route() {
     }
     if (!active) throw Error('找不到该项目，请返回历史项目。');
     const submitting = submissions.get(taskKey(id));
-    if (submitting) return runTask(() => submitting.promise, submitting.operation, {}, null, true);
+    if (submitting) return runTask(() => submitting.promise, submitting.operation, {stage:submitting.stage}, null, true);
     const saved = savedTask(taskKey(id));
     const job = active.job || saved.job;
     const known = job === saved.job ? saved : {};
@@ -505,8 +514,9 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
   const readOnly = ['cases', 'libraryList', 'ruleList'].includes(operation);
   const disabled = new Set();
   const initialStep = viewed;
-  here.controls = operation === 'caseArchiveCompetitor' ? null :
-    { disabled, readOnly, browsing: !callback && operation !== 'create' };
+  const entryStep = history.state?.step;
+  here.controls = operation === 'caseArchiveCompetitor' && !resumed ? null :
+    { disabled, readOnly, browsing: !callback && Boolean(owner) };
   if (here.controls) lockTaskControls(here);
   const resumeNotice = content.querySelector('[data-resume-notice]');
   if (resumeNotice) resumeNotice.hidden = true;
@@ -515,10 +525,13 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
   let id, changed = false, paused = false, pauseButton;
   try {
     const promise = Promise.resolve(submit());
-    if (!resumed) submissions.set(key, { promise, operation });
+    if (!resumed) submissions.set(key, { promise, operation, stage:data.stage });
     try { id = (await promise).job; }
     finally { if (!resumed) submissions.delete(key); }
-    sessionStorage.setItem(key, JSON.stringify({ job: id, operation, stage: data.stage }));
+    const saved = resumed ? savedTask(key) : {};
+    const startStep = saved.job === id ? saved.startStep : entryStep;
+    const resumedOnDifferentStep = resumed && Number.isInteger(initialStep) && Number.isInteger(startStep) && initialStep !== startStep;
+    sessionStorage.setItem(key, JSON.stringify({ job: id, operation, stage: data.stage, startStep }));
     while (screen === here) {
       let result;
       try {
@@ -569,8 +582,9 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
           if (screen !== here) return;
           here.project = target;
           history.replaceState(null, '', projectHash(target));
-          if (viewed === initialStep) {
-            if (operation === 'confirm') viewed = { keywords: 2, title: 3, selling: 4, points: 5, description: 6 }[stage];
+          if (!resumedOnDifferentStep && viewed === initialStep) {
+            if (operation === 'refresh') viewed = pendingExcelStep(book) ?? viewed;
+            else if (operation === 'confirm') viewed = { keywords: 2, title: pendingExcelStep(book) ?? (book.stages.title?.titleOnlyRevision ? 2 : 3), selling: 4, points: 5, description: 6 }[stage];
             else if (operation === 'supply') viewed = 1;
             else if (['create', 'collect'].includes(operation)) viewed = null;
           }
@@ -600,27 +614,33 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
         return true;
       }
       const progress = result.progress || jobLabel(operation, stage);
-      if (['create','collect','retry','skip','supply','resumeSource','translate'].includes(operation)) {
-        const phase = /^正在比较竞品/.test(progress) ? 'comparison' : /^正在采集站内联想词/.test(progress) ? 'suggestions' :
-          /^正在提取并核对/.test(progress) ? 'keywords' : '';
-        if (phase && phase!==here.researchPhase && owner) {
-          await readCurrent(owner,here);
-          if (screen!==here) return;
-          here.researchPhase = phase;
-          render();
+      const research = ['create','collect','retry','skip','supply','resumeSource','translate'].includes(operation);
+      const phase = research && (/^正在比较竞品/.test(progress) ? 'comparison' : /^正在采集站内联想词/.test(progress) ? 'suggestions' :
+        /^正在提取并核对/.test(progress) ? 'keywords' : '');
+      const archived = operation === 'caseArchiveOwn' && result.archive;
+      if (owner && (!book || (phase && phase !== here.researchPhase) || (archived && !here.controls.archived))) {
+        status.textContent = progress;
+        try {
+          await readCurrent(owner, here);
+        } catch (err) {
+          if (screen !== here) return;
+          if (err.status && err.status < 500) throw err;
+          status.textContent = progress + ' · 正在重新读取项目';
+          await wait(1500);
+          continue;
         }
+        if (screen !== here) return;
+        if (phase) here.researchPhase = phase;
+        if (archived) here.controls.archived = true;
+        render();
+      }
+      if (research) {
         here.researchMessage = progress;
         const live = content.querySelector('[data-research-progress]');
         if (live) { live.textContent = progress; live.hidden = false; }
       }
-      if (result.archive && operation === 'caseArchiveOwn') {
-        if (!here.controls.archived) {
-          await readCurrent(owner, here);
-          if (screen !== here) return;
-          here.controls.archived = true;
-          render();
-          changed = true;
-        }
+      if (archived) {
+        changed = true;
         status.textContent = '本品已入库。后台正在复盘，可查看品类库或离开此页。';
       } else {
         status.textContent = paused ? '正在暂停，等待当前批次保存。' : progress;
@@ -717,6 +737,11 @@ function render() {
   renderProject();
   if (screen.controls) lockTaskControls(screen);
 }
+function pendingExcelStep(book) {
+  if (book.stages.title?.excelEdited) return 2;
+  if (book.stages.points?.excelEdited) return 4;
+  if (book.stages.description?.excelEdited) return 5;
+}
 function renderProject() {
   const p = book.project;
   const projectId = book.id;
@@ -730,7 +755,9 @@ function renderProject() {
     book.stages.title?.status === 'confirmed' ? 3 : 0,
     ...Object.keys(book.stages).map((k) => stageIndex[k] ?? 0)
   );
-  const step = Math.min(viewed ?? currentStep, available);
+  const step = Math.min(viewed ?? pendingExcelStep(book) ?? currentStep, available);
+  if (history.state?.project !== projectId || history.state?.step !== step)
+    history.replaceState({...history.state, project:projectId, step}, '');
   setHeader(
     book.id,
     p.name +
@@ -1063,7 +1090,8 @@ function renderProject() {
       const extra = input(s, '另外添加卖点');
       extra.maxLength = 1000;
       const added = new Map();
-      const chosen = new Set(allSelling.filter(r => r.active !== false).map(r => r.id));
+      if (allSelling.length) tags.before(el('p','可写卖点已默认勾选，可取消。待核实项默认不选，勾选表示确认「是」。'));
+      const chosen = new Set(allSelling.filter(sellingCandidateChecked).map(r => r.id));
       const pointKey = value => value.trim().normalize('NFKC').replace(/\s+/gu, ' ').toLowerCase();
       function showCandidates() {
         tags.replaceChildren();
@@ -1158,21 +1186,22 @@ function renderProject() {
     );
     if (row) {
       if (stage === 'points') {
-        const descriptionCases = state?.status === 'review' ? undefined : caseChoice(s,'description');
+        const reuse = state?.status === 'review' && !state.excelEdited;
+        const descriptionCases = reuse ? undefined : caseChoice(s,'description');
         const needsDesc = !rows(sheetNames.description).some(r => r.id === 'current' && r.text);
-        const confirmLabel = state?.status === 'review'
+        const confirmLabel = reuse
           ? '沿用并确认'
           : needsDesc ? '确认五点描述并生成详细描述' : '确认五点描述并重新生成详细描述';
         btn(
           confirmationRow(s),
           confirmLabel,
-          () => action('confirm', state?.status === 'review' ? { stage } : { stage, generateDescription: true, ...descriptionCases() }),
+          () => action('confirm', reuse ? { stage } : { stage, generateDescription: true, ...descriptionCases() }),
           true
         );
       } else {
         btn(
           confirmationRow(body),
-          state?.status === 'review' ? '沿用并确认' : '确认' + label,
+          state?.status === 'review' && !state.excelEdited ? '沿用并确认' : '确认' + label,
           () => action('confirm', { stage }),
           true
         );

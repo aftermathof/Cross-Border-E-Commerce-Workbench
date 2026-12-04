@@ -378,18 +378,10 @@ def render(book, case, images, sheet_name=None, index=None):
             add("详细描述", case["description"] or "未采到详细描述")
         if case.get("selectedVariants"):
             add("所选规格", "\n".join(case["selectedVariants"]))
-        if case.get("offerId"):
-            add("报价 ID", case["offerId"])
-        sale = case.get("salesEvidence") or {}
-        if sale.get("raw"):
-            add("销量原文", sale["raw"])
-            for key, label in (("value", "销量"), ("unit", "数值口径"), ("period", "销量周期"),
-                               ("scope", "销量作用范围"), ("capturedAt", "采集时间"), ("source", "销量证据位置")):
-                if sale.get(key) is not None and sale[key] != "":
-                    add(label, sale[key])
     else:
-        add("末级类目", " / ".join(filter(None, (case.get("localName"), case["categoryName"]))), True)
-        add("实际折后价", f'{case["price"]} {case["priceCurrency"]}' if case.get("price") is not None else "折后价待核实")
+        add("适用市场", MARKETS[case["market"]], True)
+        add("末级类目", " / ".join(filter(None, (case.get("localName"), case["categoryName"]))))
+        add("价格", f'{case["price"]} {case["priceCurrency"]}' if case.get("price") is not None else "折后价待核实")
         add("标题", case["title"])
         add("五点描述", "\n".join(case["bullets"]) or case.get("gaps", {}).get("bullets", ""))
         add("详细描述", case["description"] or case.get("gaps", {}).get("description", ""))
@@ -458,7 +450,10 @@ def append_case(p, case):
                 duplicate = {k:v for k,v in case.items() if k not in ignored} == {k:v for k,v in previous.items() if k not in ignored}
         if revisions:
             case["ownRevisions"] = revisions
-        if not duplicate or len(matches) > 1:
+        upgrade_own_layout = own and duplicate and sheet["A1"].value == "末级类目" and sheet["A2"].value == "实际折后价"
+        if not duplicate or len(matches) > 1 or upgrade_own_layout:
+            if upgrade_own_layout:
+                case = previous
             data = []
             if previous and own and previous["kind"] == "own" and previous.get("images"):
                 case["images"] = previous["images"]
@@ -514,7 +509,19 @@ def category_action(action, p):
         methods = methods_in(book)
         if action == "methodMigrate":
             changed = bool(path and methods_need_migration(book))
+            for update in p.get("sources", []):
+                method = next((m for m in methods if all(m[k] == update[k] for k in
+                    ("id", "projectId", "caseId", "version", "stage"))), None)
+                if method and type(update.get("archiveRevision")) is int and update["archiveRevision"] >= 0 and method.get("archiveRevision") != update["archiveRevision"]:
+                    method["archiveRevision"] = update["archiveRevision"]
+                    changed = True
+                if method and "changes" in update and method["changes"] != update["changes"]:
+                    method["changes"] = update["changes"]
+                    if method["changes"]:
+                        method["historyStatus"] = "已关联改稿"
+                    changed = True
             if changed:
+                write_methods(book, methods)
                 save_category(book, path, market, category)
             return {"changed": changed, "workbookPath": str(path) if path else None}
         if action == "methodList":

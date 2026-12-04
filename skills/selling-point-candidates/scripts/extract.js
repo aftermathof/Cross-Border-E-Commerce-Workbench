@@ -1,3 +1,4 @@
+import { sellingCandidateChecked } from '../../../public/js/selling-selection.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { listingFacts, userSpecifications, verifySpecifications } from '../../../lib/listing-specifications.js';
@@ -74,17 +75,81 @@ export function competitorBulletExamples(rows) {
   });
 }
 
+// The affirmative answer is limited to the exact question the user selected.
+function questionFor(row) {
+  return row.questionForPoint === row.point && row.confirmationQuestion ? row.confirmationQuestion : row.point;
+}
+
+function confirmationClaim(row) {
+  const match = /^([^？?。！!；;\n]*?)(是否|能否|可否)([^？?。！!；;\n]+)[？?]$/u.exec(text(questionFor(row)));
+  if (!match || /如何|怎样|怎么|多少|哪些|什么|多久|多远|多长|是否|能否|可否|待核实|以及|并且/u.test(match[1]+match[3])) return '';
+  return (match[1] || '本品') + (match[2] === '是否' ? '' : '可') + match[3];
+}
+
+export function sellingConfirmationFacts(rows) {
+  return rows.filter(row => !row.retired && bool(row.active) && row.userSelected &&
+    row.confirmedQuestion === questionFor(row) && confirmationClaim(row)).map(row => ({
+      id:row.id, field:'用户勾选确认的卖点', value:confirmationClaim(row), confirmed:true, source:'第四步用户确认'
+    }));
+}
+
+async function formatPendingQuestions(rows, ask) {
+  const pending = rows.filter(row => row.status === '待核实' && !row.manual && !row.retired && !confirmationClaim(row));
+  if (!pending.length) return;
+  let remaining = pending;
+  for (let attempt=0; remaining.length && attempt<2; attempt++) {
+    const prompt = [
+      '把以下待核实候选改写为用户能直接答是或否的单项能力、附件或资料问题。返回 {"questions":[{"number":1,"point":"本品是否……？"}]}。',
+      '每项只问一件可观察的事。不问多少、哪些、如何，不补造数值或条件。只缺精确指标时可问说明书是否载明测试条件。按 number 对应，句末加问号。',
+      JSON.stringify(remaining.map(({themeKey,point},i)=>({number:i+1,themeKey,point})))
+    ].join('\n');
+    const {questions} = await ask(prompt,'正在整理卖点的是非确认问题');
+    remaining = remaining.filter((row,i)=>{
+      const answers = Array.isArray(questions) ? questions.filter(q=>q?.number===i+1) : [];
+      if (answers.length !== 1 || !confirmationClaim(answers[0])) return true;
+      if (modified(row).includes('point')) {
+        row.questionForPoint = row.point;
+        row.confirmationQuestion = text(answers[0].point);
+      } else {
+        row.point = text(answers[0].point);
+        if (row.baseline) row.baseline = {...row.baseline,point:row.point};
+      }
+      return false;
+    });
+  }
+  if (remaining.length) throw Error('候选卖点需要一个明确的是非问题：'+remaining.map(row=>row.themeKey).join('、'));
+}
+
+export async function reviseSellingQuestions(prior, ask) {
+  const rows = structuredClone(prior.filter(row=>!row.retired));
+  await formatPendingQuestions(rows, ask);
+  for (const row of rows) {
+    if (row.status === '待核实') {
+      row.active = row.userSelected === true && bool(row.active) && row.confirmedQuestion === questionFor(row);
+      row.userSelected = row.active;
+    } else row.active = sellingCandidateChecked(row);
+    if (row.baseline) row.baseline.active = row.status === '可写';
+  }
+  return rows;
+}
+
 export function selectedSellingCandidates(rows) {
   const ranked = rows
-    .filter(row => !row.retired && bool(row.active) && text(row.point) &&
-      (row.userSelected === true || verifiedSellingCandidate(row)))
+    .filter(row => !row.retired && sellingCandidateChecked(row) && text(row.point) &&
+      (verifiedSellingCandidate(row) || (row.userSelected === true &&
+        (!confirmationClaim(row) || row.confirmedQuestion === questionFor(row)))))
     .sort((a, b) => Number(a.rank) - Number(b.rank));
-  return deduplicate(ranked).map(row => verifiedSellingCandidate(row)
-    ? row : { ...row, matchConfirmedFacts: true });
+  const claims = new Map(sellingConfirmationFacts(ranked).map(f => [f.id,f.value]));
+  return deduplicate(ranked).map(row => {
+    const claim = claims.get(row.id);
+    if (claim) return {id:row.id,version:row.version,rank:row.rank,point:claim,feature:claim,proof:claim,
+      factIds:[row.id],analysisIds:row.analysisIds,reviewIds:row.reviewIds};
+    return verifiedSellingCandidate(row) ? row : {...row, matchConfirmedFacts:true};
+  });
 }
 
 export function confirmSellingCandidates(rows, candidateIds, additions, batch) {
-  const requested = new Set(candidateIds ?? selectedSellingCandidates(rows).map(row => row.id));
+  const requested = new Set(candidateIds ?? selectedSellingCandidates(rows).map(row=>row.id));
   const pointKey = value => text(value).normalize('NFKC').replace(/\s+/gu, ' ').toLowerCase();
   const byPoint = new Map(rows.filter(row => text(row.point)).map(row => [pointKey(row.point), row]));
   const selected = new Set(requested);
@@ -107,7 +172,8 @@ export function confirmSellingCandidates(rows, candidateIds, additions, batch) {
   }
   return [...rows, ...appended].map(row => {
     const active = Boolean(text(row.point) && selected.has(row.id));
-    return { ...row, active, userSelected: active };
+    return { ...row, active, userSelected: active,
+      confirmedQuestion:active && row.status === '待核实' && confirmationClaim(row) ? questionFor(row) : '' };
   });
 }
 
@@ -142,6 +208,38 @@ function deduplicate(rows) {
     seenPoints.add(point);
     return true;
   });
+}
+
+const coreFields = {themeKey:'主题', point:'卖点', benefit:'收益', reason:'取舍理由'};
+
+async function completeProposals(proposals, inputs, ask) {
+  const missing = proposals.flatMap((row,index) => {
+    const fields = Object.keys(coreFields).filter(field => !text(row?.[field]));
+    return fields.length ? [{number:index+1, fields, candidate:row}] : [];
+  });
+  if (!missing.length) return proposals;
+  const prompt = [
+    '补全候选卖点缺失字段。按 number 返回 JSON {"repairs":[{"number":1,"fields":{"reason":"取舍理由"}}]}。',
+    '只补每条 fields 列出的字段，保留原候选的意思。themeKey 为稳定主题，point 为候选说法，benefit 为具体买家收益，reason 为取舍理由。',
+    '根据本批输入及原候选已有证据补全。缺少证据的方向写清待核实条件和核实后的用途，不能编造参数、承诺或引用。',
+    JSON.stringify({inputs, missing})
+  ].join('\n');
+  const response = await ask(prompt, '正在补全候选卖点缺失字段');
+  const repairs = Array.isArray(response?.repairs) ? response.repairs : [];
+  const completed = [...proposals];
+  const issues = [];
+  for (const {number, fields, candidate} of missing) {
+    const matches = repairs.filter(item => item?.number === number);
+    const patch = matches.length === 1 ? matches[0].fields : null;
+    const absent = fields.filter(field => !text(patch?.[field]));
+    if (absent.length) {
+      issues.push('第 ' + number + ' 条缺少' + absent.map(field => coreFields[field]).join('、'));
+      continue;
+    }
+    completed[number-1] = {...candidate, ...Object.fromEntries(fields.map(field => [field, text(patch[field])]))};
+  }
+  if (issues.length) throw Error('候选卖点自动补全后仍有缺项：' + issues.join('；') + '。请重新提取候选卖点。');
+  return completed;
 }
 
 export async function prepareSellingCandidates(book, ask) {
@@ -195,8 +293,9 @@ export async function prepareSellingCandidates(book, ask) {
       boundary: r.boundary
     }))
   };
-  const signature = digest(['painpoint-map-v3',batch, inputs]);
+  const signature = digest(['selling-yes-no-v1',batch, inputs]);
   if (book.project.sellingContext === signature) return null;
+  let sameLegacyInputs = book.project.sellingContext === digest(['painpoint-map-v3',batch, inputs]);
   // An older workbook keyed these same inputs by title revision as well.
   if (book.project.sellingContext) {
     const versions = new Set([title.version]);
@@ -205,8 +304,11 @@ export async function prepareSellingCandidates(book, ask) {
     }
     for (const version of versions) {
       const legacy = {...inputs,title:{text:title.text,version}};
-      if (book.project.sellingContext === digest(['painpoint-map-v2',batch,legacy])) return null;
+      if (book.project.sellingContext === digest(['painpoint-map-v2',batch,legacy])) sameLegacyInputs = true;
     }
+  }
+  if (sameLegacyInputs && prior.some(row=>!row.retired)) {
+    return {signature,rows:await reviseSellingQuestions(prior,ask)};
   }
   const [guide, method, mappingPrompt, template] = await Promise.all(
     ['../SKILL.md', '../references/decision-guide.md', '../prompts/painpoint-mapping-prompt.md', '../templates/extraction.json'].map((f) =>
@@ -225,7 +327,7 @@ export async function prepareSellingCandidates(book, ask) {
   if (facts.length || questions.length || analysis.length || reviews.length) {
     const result = await ask(prompt);
     if (!Array.isArray(result?.candidates)) throw Error('卖点提取未返回候选列表，请重试。');
-    proposals = result.candidates;
+    proposals = await completeProposals(result.candidates, inputs, ask);
   }
   const byFact = new Map(facts.map((r) => [r.id, r])),
     byAnalysis = new Map(analysis.map((r) => [r.id, r])),
@@ -241,8 +343,6 @@ export async function prepareSellingCandidates(book, ask) {
   const version = randomUUID();
   const rows = proposals
     .map((raw, index) => {
-      if (!raw || !text(raw.point) || !text(raw.benefit) || !text(raw.themeKey) || !text(raw.reason))
-        throw Error('候选缺少主题、卖点、收益或取舍理由。');
       const factIds = links(raw.factIds, byFact),
         analysisIds = links(raw.analysisIds, byAnalysis),
         reviewIds = links(raw.reviewIds, byReview);
@@ -325,7 +425,10 @@ export async function prepareSellingCandidates(book, ask) {
     row.verifiedDigest = row.status === '可写' ? proofDigest(row) : '';
     row.baseline = Object.fromEntries(editable.map((k) => [k, row[k]]));
     const old = byId.get(row.id);
-    if (old?.userSelected && !old.retired) row.userSelected = true;
+    if (typeof old?.userSelected === 'boolean' && !old.retired && old.point === row.point && old.status === row.status) {
+      row.userSelected = old.userSelected;
+      row.active = bool(old.active);
+    }
     if (old && !old.retired) for (const field of modified(old)) {
       if (claimFields.includes(field)) row.baseline[field] = old.baseline[field];
       row[field] = old[field];
@@ -358,6 +461,13 @@ export async function prepareSellingCandidates(book, ask) {
       ...fresh
     ]).slice(0, 20)
   ]);
+  await formatPendingQuestions(current, ask);
+  for (const row of current.filter(r=>r.status === '待核实' && !r.manual)) {
+    const old = byId.get(row.id);
+    row.active = Boolean(old?.userSelected && bool(old.active) && old.confirmedQuestion === questionFor(row));
+    row.userSelected = row.active;
+    row.confirmedQuestion = row.active ? questionFor(row) : '';
+  }
   const retained = new Set(current.map((r) => r.id));
   const retired = prior
     .filter((r) => !r.retired && !retained.has(r.id))

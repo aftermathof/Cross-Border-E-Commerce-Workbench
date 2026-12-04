@@ -78,7 +78,7 @@ export function archivePanel({book, listing, content, action, el, btn, box, conf
   group('标题', el('p', listing.title));
   const bullets = el('ol');
   for (const item of lines(listing.points)) bullets.append(el('li', item));
-  group('五点', bullets);
+  group('五点描述', bullets);
   group('详细描述', el('p', listing.description));
   const label = el('label','商品链接');
   label.append(el('br'), '（可选）');
