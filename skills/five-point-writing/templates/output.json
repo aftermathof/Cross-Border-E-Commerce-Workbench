@@ -1,0 +1,21 @@
+{
+  "points": [
+    {
+      "text": "当地语言的一项具体收益",
+      "zh": "与该条逐项对应的中文",
+      "type": "卖点",
+      "candidateId": "本条对应的入选卖点 ID",
+      "factIds": [
+        "对应本品事实 ID"
+      ]
+    }
+  ],
+  "inputIds": [
+    "实际采用的输入 ID"
+  ],
+  "used": [
+    "实际采用的完整案例借鉴点 ID"
+  ],
+  "usedMethodIds": [],
+  "usedRuleIds": []
+}

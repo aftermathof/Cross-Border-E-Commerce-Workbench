@@ -1,0 +1,30 @@
+{
+  "candidates": [
+    {
+      "themeKey": "用于相同收益去重的短中文主题",
+      "point": "有据可写的候选说法",
+      "feature": "本品功能或参数",
+      "needType": "痛点",
+      "painpoint": "买家在什么条件下遇到什么障碍或期待怎样的体验",
+      "userQuestion": "一个明确的购前问题。来源不足时使用归纳问题",
+      "decisionStage": "痛点",
+      "evidenceType": "数据",
+      "keywords": [],
+      "imageModule": "图片模块用途及需要拍摄的对象、动作或已验证信息",
+      "benefit": "实际操作收益",
+      "scenario": "适用的具体使用条件，缺少则留空",
+      "buyer": "买家及其购买问题，缺少则留空",
+      "priority": 3,
+      "status": "可写或待核实",
+      "reason": "影响和取舍依据或待补证据",
+      "factIds": [
+        "本品资料编号"
+      ],
+      "factQuotes": [
+        {"factId": "本品资料编号", "quote": "该资料中实际支持这一候选的原文片段"}
+      ],
+      "analysisIds": [],
+      "reviewIds": []
+    }
+  ]
+}

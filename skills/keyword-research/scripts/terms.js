@@ -1,0 +1,288 @@
+import { evidenceLocale, listingNumberGuide, sourceNumber, validateListingNumbers } from '../../../lib/listing-numbers.js';
+import { keywordRepresentatives } from '../../../public/js/keyword-number.js';
+import { sites } from '../../../lib/mercado-page.js';
+import { readFile } from 'node:fs/promises';
+import { verifySpecifications } from '../../five-point-writing/scripts/validate.js';
+import { checkModifier, reviewModifiers } from './modifier-evidence.js';
+
+const categories = ['品类主体','品牌型号','材质','规格属性','功能技术','用途场景','需求痛点','其他'];
+const fitValues = ['可采用','待核实','不适用'];
+const layers = ['核心','功能','场景','属性','问题','同义词','补充词'];
+const norm = value => String(value || '').normalize('NFKC').trim().toLocaleLowerCase().replace(/\s+/gu,' ');
+const hasText = value => typeof value === 'string' && value.trim().length > 0;
+function sourceMarket(row) {
+  const code = value => ({mlb:'br', mlm:'mx'})[value] || value;
+  const itemSite = norm(row.商品ID).match(/^(ml[mb])-?\d+$/u)?.[1];
+  const markets = new Set([norm(row.站点), itemSite].filter(Boolean).map(code));
+  for (const value of [row.证据位置, row.链接]) {
+    let host;
+    try { host = new URL(value).hostname.toLowerCase().replace(/\.$/u, ''); }
+    catch { continue; }
+    const market = Object.keys(sites).find(m => host === sites[m].domain || host.endsWith('.' + sites[m].domain));
+    if (market) markets.add(market);
+    else if (host === 'amazon.com' || host.endsWith('.amazon.com')) markets.add('us');
+  }
+  return markets.size === 1 ? [...markets][0] : undefined;
+}
+export function canUseInListing(row) {
+  return !['待核实','不适用'].includes(row.fit);
+}
+
+const format = '输出 JSON {terms:[{term,zh,intent,intentSecondary,fit,reason,layer,searchIntent,origin,sourceKeys:[],anchor,factKeys:[]}]}。'
+  + 'layer 选其一：'+layers.join('、')+'。searchIntent 用具体句子说明买家想找、比较或解决什么。所有可采用的词都供标题选用。'
+  + 'intent 从 '+categories.join('、')+' 中选，intentSecondary 有交叉时填另一分类，否则空。fit 从 '+fitValues.join('、')+' 中选。'
+  + 'reason 说明与本品的匹配证据及其标题表达价值。';
+
+export function keywordInputs(project, facts, evidence) {
+  const entries = [];
+  const market = norm(project.market);
+  const seen = new Set();
+  function add(row, label, fragments, local = true) {
+    const excerpts = fragments.filter(hasText).map(x=>x.replace(/\s+/gu,' ').trim().slice(0,420));
+    if (!excerpts.length) return;
+    const location = row.商品ID || row.ASIN || row.输入词 || row.搜索词 || row.链接 || row.证据位置 || row.id;
+    const site=sourceMarket(row);
+    const isLocal=Boolean(local && site === market);
+    const identity=JSON.stringify([label,location,excerpts,site,isLocal]);
+    if (seen.has(identity)) return;
+    seen.add(identity);
+    entries.push({key:'K'+(entries.length+1),label:[label,location].filter(Boolean).join(' · '),
+      url:row.证据位置 || row.链接 || '', excerpts, local:isLocal});
+  }
+  for (const row of evidence.suggestions || []) add(row,'站内推荐词',[row.关键词 || row.原始证据]);
+  for (const row of evidence.candidates || []) {
+    const local=!(row.ASIN || row.平台==='Amazon');
+    add(row,'商品标题',[row.标题],local);
+    if (local) add(row,'商品要点及详情',[...[row.页面要点].flat().slice(0,4),row.详细描述]);
+  }
+  for (const row of evidence.blue || []) {
+    const terms = Object.entries(row.原始字段 || {}).filter(([field])=>/关键词|搜索词|keyword/i.test(field)).flatMap(([,v])=>v);
+    add(row,'蓝鲸选品',[row.标题,...terms]);
+  }
+  for (const row of evidence.reviews || []) {
+    if (!row.kind) add(row,'买家评论原文',[row.评论原文 || row.text],!(row.ASIN || row.平台==='Amazon'));
+  }
+  const confirmed=facts.filter(f=>f.confirmed!==false && f.value!=null && String(f.value).trim() &&
+    !/^(?:未知|不清楚|未确认|未提供|待核实|未核实|未证实|unknown|n\/a)(?:$|[，。；：、 ])/iu.test(String(f.value).trim()));
+  return {market,name:project.name,sources:entries,facts:confirmed.map(({field,value,id,source,userValueRevisions,numberLocale,locale},i)=>
+    ({key:'F'+(i+1),id,field,value,source,userValueRevisions,numberLocale,locale}))};
+}
+
+async function keywordPrompt(task,input) {
+  const guidance = await Promise.all(['references/decision-guide.md','templates/example.tsv'].map(path =>
+    readFile(new URL('../'+path,import.meta.url),'utf8')));
+  return [task,format,listingNumberGuide(input.market),...guidance,JSON.stringify(input)].join('\n');
+}
+
+async function askForTerms(task, project, facts, input, ask, validate) {
+  const prompt=await keywordPrompt(task,{market:project.market,name:project.name,
+    facts:facts.filter(f=>f.confirmed!==false).map(({field,value})=>({field,value})),...input});
+  let correction = '';
+  for (let attempt=0; attempt<2; attempt++) {
+    const response=await ask(prompt+correction);
+    try { return validate(response); }
+    catch (error) {
+      if (attempt===1) throw error;
+      correction='\n上版未通过核对：'+error.message+' 请修正后返回完整的词组列表。';
+    }
+  }
+}
+
+export async function extractKeywords(project, facts, evidence, ask) {
+  const input = keywordInputs(project,facts,evidence);
+  if (!input.sources.some(s=>s.local)) throw Error('缺少可定位的目标市场词组，请补采站内联想或同类标题。');
+  const task='依据市场证据拆解推荐词、商品写法和买家原话，再以确认事实拓展当地买家自然使用的词组。核心品名单列一次；自动生成的功能、性能、参数、配件和场景词使用独立的当地短语及对应中文短释义。保留参数名称、单位、部位和范围。按分层及证据规则输出，以可采用词为主，避免逐条列出竞品品牌及不适用规格。';
+  const prompt=await keywordPrompt(task,input);
+  const first=await ask(prompt);
+  const review = async response => {
+    try { return await reviewModifiers(Array.isArray(response?.terms)?response.terms:[],input.facts,ask); }
+    catch { return new Map(); } // Other independently evidenced words can still be used.
+  };
+  const report=inspectTerms(first,input,undefined,await review(first));
+  const accepted=[...report.rows.values()].filter(row=>row.active);
+  const gaps=[];
+  if (input.facts.length && !accepted.some(canUseInListing)) gaps.push('缺少适合标题的本品核心品名');
+  if (input.facts.length>=3 && !accepted.some(row=>['属性','功能','场景','问题'].includes(row.layer)))
+    gaps.push('核对已确认规格、功能和买家使用场景，补有独立购买意图的自然组合');
+  if (report.errors.length || gaps.length || !report.rows.size) {
+    const correction='\n仅修复下列无效词或补所列缺口，返回新增或修复的 terms。已通过的词无须重新生成。没有依据可返回空数组。\n'+
+      JSON.stringify({无效词:report.errors,缺口:gaps,已保留:[...report.rows.values()].map(row=>row.term)});
+    let repaired;
+    try { repaired=await ask(prompt+correction); }
+    catch (error) {
+      if (!accepted.length && (input.facts.length || !report.rows.size)) throw error;
+    }
+    if (repaired) inspectTerms(repaired,input,report,await review(repaired));
+  }
+  return usableResults(report,input);
+}
+
+export async function classifyManualKeywords(project, facts, terms, ask, legacyCombinations=new Set()) {
+  if (!terms.length) return [];
+  const input=keywordInputs(project,facts,{});
+  const classified=await askForTerms('为用户确认的词组补全分层和标题适用依据。逐词原样返回，不增加同义词。资料不足时标记待核实。sourceKeys 留空。'+
+    '可采用的属性、功能和场景词请给出纯品名 anchor 和能证明修饰语的 factKeys。',
+    project,facts,{terms,facts:input.facts},ask,response=>{
+      if (!Array.isArray(response?.terms) || response.terms.length!==terms.length) throw Error('请逐一返回用户给出的词组。');
+      const returned = new Map(response.terms.map(item=>[norm(item?.term),item]));
+      return terms.map(term=>{
+        const item=returned.get(norm(term));
+        if (!item) throw Error('遗漏或改写了用户确认的词组：'+term);
+        const row={...classifiedTerm(item),term};
+        if (row.fit==='可采用' && (legacyCombinations.has(term) || hasText(item.anchor) ||
+          ['材质','规格属性','品牌型号','功能技术','用途场景','需求痛点'].includes(row.intent))) {
+          const anchor=norm(item.anchor);
+          Object.assign(row,{origin:'组合拓展',anchor:anchor && anchor!==norm(term) && norm(term).includes(anchor)?anchor:'',
+            factKeys:Array.isArray(item.factKeys)?item.factKeys:input.facts.map(f=>f.key)});
+        }
+        return row;
+      });
+    });
+  let reviews;
+  try { reviews=await reviewModifiers(classified,input.facts,ask); }
+  catch { reviews=new Map(); }
+  return classified.map(row=>{
+    try {
+      checkModifier(row,input.facts,reviews.get(row.term));
+      if(row.fit==='可采用') verifySpecifications({text:row.term,zh:row.zh},{facts:input.facts,market:input.market});
+      if (row.origin!=='组合拓展') return row;
+      const {factKeys,...rest}=row;
+      return {...rest,...modifierRecord(row,input.facts.filter(f=>factKeys.includes(f.key)),reviews.get(row.term))};
+    } catch(error) {
+      return {...row,fit:'待核实',reason:error.message};
+    }
+  });
+}
+
+function classifiedTerm(item) {
+  const secondary=item?.intentSecondary || '';
+  if (![item?.term,item?.zh,item?.reason].every(hasText) || !categories.includes(item.intent) ||
+      (secondary && (!categories.includes(secondary) || secondary===item.intent)) || !fitValues.includes(item.fit)) {
+    throw Error('关键词的释义、分类或适用依据不完整。');
+  }
+  const {layer, searchIntent}=item;
+  if (!layers.includes(layer) || !hasText(searchIntent)) throw Error('关键词缺少分层或搜索意图。');
+  return {term:item.term.trim(),zh:item.zh.trim(),intent:item.intent,intentSecondary:secondary,fit:item.fit,
+    reason:item.reason.trim(),layer,searchIntent:searchIntent.trim()};
+}
+
+function numericTokens(value, locale) {
+  return (String(value).match(/\d+(?:[.,]\d+)*/gu) || []).map(token => {
+    const amount = sourceNumber(token, locale);
+    return amount === undefined ? 'literal:' + token : amount;
+  });
+}
+
+function modifierRecord(item,citedFacts,review) {
+  return {anchor:item.anchor,factIds:citedFacts.map(f=>f.id ?? f.key),...(review ? {
+    modifierReview:{fragment:review.fragment,quotes:review.quotes.map(({factKey,quote})=>
+      ({factId:citedFacts.find(f=>f.key===factKey)?.id ?? factKey,quote}))}
+  } : {})};
+}
+
+export function storedKeywordFit(row,input) {
+  if (!canUseInListing(row)) return row;
+  if (row.origin==='组合拓展' && !Array.isArray(row.factIds))
+    return {...row,fit:'待核实',reason:'请重新确认旧组合词所引用的本品资料。'};
+  const facts=Array.isArray(row.factIds)?input.facts.filter(f=>row.factIds.includes(f.id ?? f.key)):input.facts;
+  const review=row.modifierReview;
+  try {
+    checkModifier(row,facts,review && {...review,quotes:review.quotes?.map(({factId,quote})=>
+      ({factKey:facts.find(f=>(f.id ?? f.key)===factId)?.key,quote}))});
+    if (row.origin==='组合拓展') verifySpecifications({text:row.term,zh:row.zh},{facts,market:input.market});
+    return row;
+  } catch(error) { return {...row,fit:'待核实',reason:error.message}; }
+}
+
+function isProductName(row) {
+  return row.intent==='品类主体' && ['核心','同义词'].includes(row.layer) && row.fit==='可采用';
+}
+
+function repeatsProductName(row,names) {
+  if (!['功能','属性','场景','问题','补充词'].includes(row.layer) || row.intent==='品牌型号') return false;
+  const term=norm(row.term);
+  return [...names].some(name=>term.startsWith(name+' ') || term.endsWith(' '+name));
+}
+
+function verifiedTerm(item,{sources,facts,market},review,names) {
+    const classified=classifiedTerm(item);
+    const term=norm(classified.term);
+    if (!Array.isArray(item.sourceKeys) || !item.sourceKeys.length) throw Error('关键词没有关联摘录。');
+    const matched = [...new Set(item.sourceKeys)].map(key=>sources.find(s=>s.key===key));
+    const origin=item.origin || '市场原词';
+    if (!['市场原词','组合拓展'].includes(origin)) throw Error('关键词来源类型应为市场原词或组合拓展。');
+    const combined=origin==='组合拓展';
+    const anchor=combined ? norm(item.anchor) : term;
+    const categoryAnchor=combined && names.has(anchor) && !term.includes(anchor);
+    if (!anchor || (!term.includes(anchor) && !categoryAnchor) || (combined && (!/[\p{L}\d]{2}/u.test(anchor) ||
+      /^(?:de|do|da|com|con|para|por|em|en|la|el|del)$/u.test(anchor))) ||
+      matched.some(s=>!s || !s.local) || !matched.some(s=>s.excerpts.some(line=>norm(line).includes(anchor))) ||
+      (!combined && matched.some(s=>!s.excerpts.some(line=>norm(line).includes(term))))) {
+      throw Error('关键词与引用的目标市场原文不符：'+item.term);
+    }
+    if ([...term].some(ch=>/\p{L}/u.test(ch) && !/\p{Script=Latin}/u.test(ch))) throw Error('词组须采用目标市场的当地用词：'+item.term);
+    const citedKeys=item.factKeys ?? [];
+    if (!Array.isArray(citedKeys)) throw Error('本品事实编号应为数组。');
+    const citedFacts=[...new Set(citedKeys)].map(key=>facts.find(f=>f.key===key));
+    const needsOwnEvidence=combined || (item.fit==='可采用' && facts.length &&
+      ['品牌型号','材质','规格属性','功能技术'].includes(item.intent));
+    if (citedFacts.includes(undefined) || (needsOwnEvidence && !citedFacts.length))
+      throw Error('组合拓展和本品主张须关联有效的已确认事实：'+item.term);
+    if (combined) validateListingNumbers(item.term, market);
+    if (combined && numericTokens(term, market).some(n=>!citedFacts.some(f=>numericTokens(f.value, evidenceLocale(f)).includes(n)))) {
+      throw Error('组合词中的数值须对应所引用的本品事实：'+item.term);
+    }
+    if (item.fit==='可采用' && (combined || facts.length)) {
+      verifySpecifications({text:item.term,zh:item.zh},{facts,market,
+        citedFactIds:citedFacts.length ? citedFacts.map(f=>f.id ?? f.key) : undefined});
+    }
+    checkModifier(item,citedFacts,review);
+    return {...classified,origin,active:item.fit==='可采用',...(combined ? modifierRecord(item,citedFacts,review) : {}),
+      source:[origin,...matched.map(s=>s.label)].join('；'),
+      evidence:[...matched.map(s=>[s.excerpts.find(v=>norm(v).includes(anchor)) || s.excerpts[0],s.url].filter(Boolean).join(' · ')),
+        ...citedFacts.map(f=>'本品 · '+f.field+'：'+f.value)].join('\n')};
+}
+
+function inspectTerms(response,input,report={rows:new Map(),errors:[]},reviews=new Map()) {
+  if (!Array.isArray(response?.terms)) {
+    report.errors.push({reason:'关键词提取缺少词组列表。'});
+    return report;
+  }
+  const names=new Set([...report.rows.values()].filter(isProductName).map(row=>norm(row.term)));
+  // Validate product names first so attribute rows can cite them regardless of model output order.
+  const items=response.terms.toSorted((a,b)=>Number(isProductName(b || {}))-Number(isProductName(a || {})));
+  for (const item of items) {
+    try {
+      const row=verifiedTerm(item,input,reviews.get(item?.term),names);
+      if (isProductName(row)) names.add(norm(row.term));
+      const key=norm(row.term);
+      const existing=report.rows.get(key);
+      if (!existing) { report.rows.set(key,row); continue; }
+      if (['fit','layer'].some(field=>existing[field]!==row[field]))
+        throw Error('同一词组的分层或适用性判断冲突：'+row.term);
+      existing.source=[...new Set([...existing.source.split('；'),...row.source.split('；')])].join('；');
+      existing.evidence=[...new Set([...existing.evidence.split('\n'),...row.evidence.split('\n')])].join('\n');
+    } catch (error) {
+      report.errors.push({term:item?.term,reason:error.message});
+    }
+  }
+  for (const [key,row] of report.rows) {
+    if (!repeatsProductName(row,names)) continue;
+    report.rows.delete(key);
+    report.errors.push({term:row.term,reason:'品名已单列。请仅返回有依据的特征短语及对应中文释义，保留参数名、单位和限定条件。'});
+  }
+  return report;
+}
+
+function usableResults({rows,errors},{facts,market}) {
+  if (!rows.size) throw Error(errors.at(-1)?.reason || '没有可追溯的当地词组，请先核对关键词来源。');
+  const extracted=[...rows.values()];
+  const canonical=keywordRepresentatives(extracted.map(row=>row.term),market);
+  const terms=extracted.filter(row=>row.term===canonical.get(row.term));
+  if (facts.length && !terms.some(row=>row.active)) throw Error('没有可采用的关键词，请核对当地核心品名和已确认本品参数。');
+  return terms.sort((a,b)=>Number(b.active)-Number(a.active));
+}
+
+export function verifyKeywordTerms(response,input) {
+  return usableResults(inspectTerms(response,input),input);
+}

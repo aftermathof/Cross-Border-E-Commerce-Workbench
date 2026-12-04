@@ -1,0 +1,23 @@
+import { countChars, fail, json, oneLine } from '../../lib/utils.js';
+import { validateListingNumbers } from '../../lib/listing-numbers.js';
+
+export const settings = await json(new URL('./config.json', import.meta.url));
+
+export function validateDescription(raw, count, market) {
+  if (!Array.isArray(raw?.points) || raw.points.length < settings.minPoints || raw.points.length > settings.maxPoints || (count !== undefined && raw.points.length !== count))
+    fail(400, '请填写 ' + (count ?? '5–7') + ' 条描述。');
+  const points = raw.points.map(point => {
+    const text = oneLine(point?.text);
+    const zh = oneLine(point?.zh);
+    const type = point?.type;
+    if (!text || !/[\p{Script=Han}]/u.test(zh) || /[\p{Script=Han}]/u.test(text) || countChars(text) > settings.maxCharsPerPoint || !settings.pointTypes.includes(type)) {
+      fail(400, '每条描述须填写类型、目标语言和中文对照，目标语言最多 120 字符。');
+    }
+    validateListingNumbers(text, market);
+    return { text, zh, type, count: countChars(text), limit: settings.maxCharsPerPoint };
+  });
+  if (points.filter(point => point.type === '场景').length > 1) {
+    fail(400, '只有确有特殊使用条件时才写场景，最多一条。');
+  }
+  return { points };
+}

@@ -1,0 +1,9 @@
+{
+  "package": "bluewhale-rpa-standalone",
+  "version": "1.0.0",
+  "release": "20261103",
+  "sha256": {
+    "local-store.mjs": "f91f39911fbeb775a72c18b1e4de7d8bb679a2c702d84ec633335149a54bf972",
+    "core/frontend-browser-checkpoint.mjs": "4ebd019ef33be1ae144290c4dbad8db39ebe87a31758dd38eeb23130e54a4708"
+  }
+}

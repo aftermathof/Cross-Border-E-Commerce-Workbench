@@ -1,0 +1,5 @@
+term	zh	layer	searchIntent	intent	intentSecondary	fit	reason	origin	sourceKeys	anchor	factKeys
+ventilador de mesa	桌面风扇	核心	寻找放在桌面上使用的风扇	品类主体		可采用	品名与本品一致，优先在标题说明主体	市场原词	K1		F1
+alimentação USB	USB 供电	属性	确认供电方式是否适合工位	规格属性	用途场景	可采用	本品确认 USB 供电，买家可据此选择供电位置	组合拓展	K2	alimentação	F2
+ajustar a velocidade	调整风速	功能	想按需求调节风量	功能技术		可采用	买家评论使用此表述，本品已确认风速可调	市场原词	K2		F3
+mesa de trabalho	办公桌场景	场景	寻找可在办公桌旁使用的风扇	用途场景	品类主体	可采用	本品确认桌面使用，评论给出当地场景词 mesa de trabalho	市场原词	K3		F1

@@ -1,0 +1,236 @@
+/* ============================================================
+   从0到1 工作台 · 全局设计令牌（Design Tokens）
+   风格：瑞士国际主义（Swiss Style）蓝白
+   参考：https://github.com/op7418/guizang-ppt-skill
+   字体：中文楷体 / 英文 Times New Roman
+   ============================================================ */
+
+:root {
+  /* ---- 配色（瑞士蓝白）---- */
+  --paper: #fafaf8;            /* 主底色：极浅暖白 */
+  --ink: #0a0a0a;              /* 文字主色：近黑 */
+  --accent: #002FA7;           /* 克莱因蓝 IKB：唯一强调色 */
+  --accent-ink: #002FA7;       /* 强调色用于小字 */
+  --accent-on: #ffffff;        /* 强调色块上的文字 */
+
+  --grey-1: #f0f0ee;           /* 浅灰底 */
+  --grey-2: #d4d4d2;           /* 中灰：分割线/边框 */
+  --grey-3: #737373;           /* 暗灰：辅助文字/meta */
+
+  --line: #d4d4d2;             /* 细分割线 */
+  --line-strong: #b0b0ae;      /* 强调分割线 */
+
+  --text-body: #1a1a1a;        /* 正文 */
+  --text-secondary: #4a4a4a;   /* 次要文字 */
+  --text-helper: #737373;      /* 辅助文字：日期/标签 */
+
+  /* ---- 字体（用户定制）---- */
+  --font-cn: "LXGW WenKai GB Screen", "霞鹜文楷 GB 屏幕阅读版", "LXGW WenKai Screen", "霞鹜文楷 屏幕阅读版", serif;
+  --font-en: "Times New Roman", var(--font-cn);
+  --font-serif: var(--font-en);
+
+  /* ---- 字号（标题/首行特意放大，正文适中）---- */
+  --fs-h1: clamp(32px, 5vw, 48px);      /* 页面大标题 */
+  --fs-h2: clamp(24px, 3.5vw, 32px);    /* 区块标题 */
+  --fs-lead: clamp(20px, 2.5vw, 26px);  /* 结果首行/标题正文 */
+  --fs-h3: 18px;                         /* 小节标题 */
+  --fs-body: 15px;                       /* 正文 */
+  --fs-meta: 13px;                       /* 辅助/meta */
+  --fs-tag: 12px;                        /* 标签胶囊 */
+
+  /* ---- 字重 ---- */
+  --fw-bold: 700;
+  --fw-semibold: 600;
+  --fw-medium: 500;
+  --fw-regular: 400;
+
+  /* ---- 间距 ---- */
+  --sp-xs: 4px;
+  --sp-sm: 8px;
+  --sp-md: 16px;
+  --sp-lg: 24px;
+  --sp-xl: 32px;
+  --sp-2xl: 48px;
+
+  /* ---- 行高 ---- */
+  --lh-heading: 1.2;
+  --lh-body: 1.6;
+}
+
+/* ============ 基础重置 ============ */
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border-radius: 0;             /* 瑞士风：全局直角 */
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ============ 标题（特意放大 + 左对齐）============ */
+h1 {
+  font-size: var(--fs-h1);
+  font-weight: var(--fw-bold);
+  line-height: var(--lh-heading);
+  letter-spacing: -0.01em;
+  text-align: left;              /* 禁止居中 */
+  color: var(--ink);
+}
+
+h2 {
+  font-size: var(--fs-h2);
+  font-weight: var(--fw-bold);
+  line-height: var(--lh-heading);
+  text-align: left;
+  color: var(--ink);
+}
+
+h3 {
+  font-size: var(--fs-h3);
+  font-weight: var(--fw-semibold);
+  text-align: left;
+  color: var(--ink);
+}
+
+/* 结果首行：放大 + 蓝字 */
+.lead {
+  font-size: var(--fs-lead);
+  font-weight: var(--fw-bold);
+  line-height: var(--lh-heading);
+  color: var(--accent);
+  text-align: left;
+}
+
+/* ============ 卡片（直角 + 细线）============ */
+.card {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  padding: var(--sp-lg);
+}
+
+/* ============ 按钮 ============ */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  font-family: var(--font-serif);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  padding: var(--sp-sm) var(--sp-md);
+  border: 1px solid transparent;
+  cursor: pointer;
+  border-radius: 0;
+  transition: opacity 0.15s ease;
+}
+.btn:hover { opacity: 0.85; }
+
+.btn-primary {
+  background: var(--accent);
+  color: var(--accent-on);
+  border-color: var(--accent);
+}
+.btn-secondary {
+  background: var(--paper);
+  color: var(--ink);
+  border-color: var(--line);
+}
+.btn-ghost {
+  background: transparent;
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+/* ============ 标签（词作用）============ */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--fs-tag);
+  font-weight: var(--fw-medium);
+  color: var(--text-secondary);
+  padding: 2px var(--sp-sm);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);  /* IKB 细线左边界 */
+  background: var(--paper);
+}
+
+/* ============ 分割线 ============ */
+.divider {
+  height: 1px;
+  background: var(--line);
+  border: none;
+}
+.divider-strong {
+  height: 2px;
+  background: var(--accent);
+  border: none;
+}
+
+/* ============ 字符进度条（直角）============ */
+.progress {
+  width: 100%;
+  height: 6px;
+  background: var(--grey-2);
+  border-radius: 0;
+  overflow: hidden;
+}
+.progress-bar {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 0;
+}
+
+/* ============ 步骤进度条（新建流程）============ */
+.steps {
+  display: flex;
+  align-items: center;
+  gap: 0;
+}
+.step {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  font-size: var(--fs-body);
+  color: var(--grey-3);
+}
+.step .dot {
+  width: 10px;
+  height: 10px;
+  background: var(--grey-2);
+  border-radius: 0;
+}
+.step.active {
+  color: var(--accent);
+  font-weight: var(--fw-semibold);
+}
+.step.active .dot {
+  background: var(--accent);
+}
+.step.done {
+  color: var(--text-secondary);
+}
+.step.done .dot {
+  background: var(--accent);
+}
+.step-connector {
+  width: 24px;
+  height: 1px;
+  background: var(--line);
+}
+
+/* ============ 元信息（日期等）============ */
+.meta {
+  font-size: var(--fs-meta);
+  color: var(--text-helper);
+}
+
+/* ============ 英文/数字统一 Times New Roman ============ */
+.en, .num, code, .char-count {
+  font-family: var(--font-en);
+}

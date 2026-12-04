@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { access, mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { launchEgoTestBrowser } from './fixtures/ego-browser.js';
+import { createProject, readProject } from '../lib/project-workbook.js';
+import { createWorkbenchApp } from '../lib/workbench-app.js';
+import { runWorkbenchCLI } from '../lib/workbench-cli.js';
+
+test('删除立即隐藏，可切换和刷新，失败时恢复项目，成功后后台回收', {
+  skip: process.env.WORKBENCH_EGO_TEST !== '1'
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'workbench-background-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = await createProject({ projectsDir: root, name: '交互验收样本', category: 'MLB5412',
+    price: 189, market: 'br', facts: [] });
+  const started = Promise.withResolvers(), failed = Promise.withResolvers();
+  const refreshed = Promise.withResolvers();
+  let refreshes = 0;
+  let attempts = 0;
+  const server = createWorkbenchApp({ root, run: async (request, controls) => {
+    if (request.action === 'refresh') {
+      refreshes++;
+      await refreshed.promise;
+      return readProject(project.file);
+    }
+    assert.equal(request.action, 'trash');
+    if (++attempts === 1) {
+      started.resolve();
+      await failed.promise;
+      throw Error('请保存并关闭 Excel。');
+    }
+    if (process.env.WORKBENCH_REAL_CLI_TEST === '1') return runWorkbenchCLI(request, controls);
+    return (await import('../skills/workflow/run.js')).execute(request);
+  }}).listen(0, '127.0.0.1');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.once('listening', resolve));
+  const browser = await launchEgoTestBrowser();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const base = 'http://127.0.0.1:' + server.address().port;
+  await page.goto(base + '/#history');
+  const link = page.getByRole('link', {name: new RegExp(project.id)});
+  await link.click();
+  await page.getByRole('button', {name:'读入 Excel 修改'}).click();
+  await page.getByRole('button', {name:'← 返回上一步'}).click();
+  await page.getByRole('heading', {name:'产品信息',exact:true}).waitFor();
+  await page.locator('#nav-history').click();
+  await link.click();
+  await page.reload();
+  await page.getByRole('status').getByText('正在读入 Excel 修改').waitFor();
+  assert.equal(await page.getByRole('button',{name:'暂停采集'}).count(), 0);
+  refreshed.resolve();
+  await page.getByRole('button', {name:'读入 Excel 修改'}).waitFor();
+  assert.equal(refreshes, 1);
+  await page.locator('#nav-history').click();
+  const trash = page.getByRole('button', { name: '删除项目：' + project.id, exact: true });
+  const prompt = page.getByRole('dialog', {name:'确认删除'});
+  const cancel = prompt.getByRole('button', {name:'取消'});
+  const confirm = prompt.getByRole('button', {name:'确认删除'});
+  let deleteRequests = 0;
+  page.on('request', request => { if (request.method() === 'DELETE') deleteRequests++; });
+  for (const dismiss of [() => cancel.click(), () => page.keyboard.press('Escape'), () => page.mouse.click(1,1)]) {
+    await trash.click();
+    await prompt.getByText(project.id, {exact:true}).waitFor();
+    assert.match(await prompt.innerText(), /Excel 和项目文件移入回收站/);
+    assert.equal(await cancel.evaluate(el => el === document.activeElement), true);
+    await dismiss();
+    await prompt.waitFor({state:'hidden'});
+    assert.equal(await trash.evaluate(el => el === document.activeElement), true);
+    assert.equal(deleteRequests, 0);
+  }
+  // Hold the submission itself to verify the UI also responds before the server accepts it.
+  const release = Promise.withResolvers();
+  await page.route('**/api/v2/projects/*', async route => {
+    if (route.request().method() === 'DELETE') await release.promise;
+    await route.continue();
+  });
+  await trash.click();
+  await confirm.click();
+  await page.getByRole('heading', {name:'暂无历史项目'}).waitFor();
+  assert.equal(await trash.count(), 0);
+  await page.locator('#nav-new').click();
+  const draft = page.getByLabel('产品资料（选填）', {exact:true});
+  await draft.fill('保留我正在填写的产品');
+  release.resolve();
+  await started.promise;
+  await page.waitForFunction(() => Object.keys(sessionStorage).some(k => k.startsWith('workbench.trash.')));
+  await page.goto(base + '/#history');
+  await page.reload();
+  await page.getByRole('heading', {name:'暂无历史项目'}).waitFor();
+  await page.locator('#nav-new').click();
+  await draft.fill('保留我正在填写的产品');
+  failed.resolve();
+  await page.getByRole('alert').getByText(/请保存并关闭 Excel/).waitFor();
+  assert.equal(await draft.inputValue(), '保留我正在填写的产品');
+  await page.locator('#nav-history').click();
+  const accepted = page.waitForResponse(r => r.request().method() === 'DELETE');
+  await trash.click();
+  await confirm.click();
+  await page.getByRole('heading', {name:'暂无历史项目'}).waitFor();
+  const {job} = await (await accepted).json();
+  const deadline = Date.now() + 150000;
+  let result;
+  do {
+    result = await (await fetch(base + '/api/v2/jobs/' + job)).json();
+    if (result.state !== 'running') break;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  } while (Date.now() < deadline);
+  assert.equal(result.state, 'done', result.error || '回收项目超时');
+  assert.equal(result.value.deleted, project.id);
+  await assert.rejects(access(project.file), { code: 'ENOENT' });
+  assert.equal(attempts, 2);
+});

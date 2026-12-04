@@ -1,0 +1,16 @@
+{
+  "sections": [
+    {
+      "text": "当地语言自然段",
+      "zh": "与本段对应的中文"
+    }
+  ],
+  "inputIds": [
+    "实际采用的本品资料、词或分析编号"
+  ],
+  "used": [
+    "实际采用的完整案例借鉴点 ID"
+  ],
+  "usedMethodIds": [],
+  "usedRuleIds": []
+}
