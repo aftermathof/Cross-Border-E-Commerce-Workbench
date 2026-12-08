@@ -6,8 +6,8 @@ import {join} from 'node:path';
 import {keywordSynonymGroups,deduplicateKeywordChanges} from '../skills/keyword-research/scripts/synonyms.js';
 import {extractKeywords} from '../skills/keyword-research/scripts/terms.js';
 import {createProject,commitProject} from '../lib/project-workbook.js';
-import {validateStoredCopy} from '../skills/workflow/stored-copy.js';
-import {execute} from '../skills/workflow/run.js';
+import {validateStoredCopy} from '../skills/wo-mercado-workbench/stored-copy.js';
+import {execute} from '../skills/wo-mercado-workbench/run.js';
 
 const project={market:'mx',name:'吹风机',localName:'Secadoras de cabello'};
 const base={zh:'吹风机',layer:'核心',fit:'可采用',intent:'品类主体',searchIntent:'寻找吹干头发的整机',reason:'当地同类品名',origin:'市场原词'};
@@ -110,6 +110,6 @@ test('勾选本批已有词直接生成标题，历史缺少分层及新确认�
   assert.equal(title.text,text);
   assert.equal(saved.sheets.关键词.find(row=>row.id==='unused').active,false);
   assert.doesNotThrow(()=>validateStoredCopy(saved,'title',title));
-  assert.throws(()=>validateStoredCopy(saved,'title',{...title,
-    text:title.text.replace('projeção de linhas','autonivelamento   ').trim(),zh:title.zh.replace('全向投线','自动调平')}),/复核规格/);
+  assert.doesNotThrow(()=>validateStoredCopy(saved,'title',{...title,
+    text:title.text.replace('projeção de linhas','autonivelamento   ').trim(),zh:title.zh.replace('全向投线','自动调平')}));
 });

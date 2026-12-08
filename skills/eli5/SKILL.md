@@ -153,3 +153,5 @@ the most damaging, because the steps are the part the reader follows.
 
 Then check the analogy is the same one all the way through, and that no
 technical word slipped into the four sections.
+
+在工作台生成买家文案时，读者要能据此说出能完成什么。把部件的名字写到实际操作和可见结果；已知参数写回对应部件。只描述已知能力，省去行业标配和内部核对话术。商品详情采用详情栏目的篇幅和语气，写全品牌、型号及配件，可用自然感叹句表达使用体验。原始引文与内部分析仍按其本来用途保留。

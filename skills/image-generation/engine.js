@@ -6,9 +6,9 @@ import { removeModelTemp } from '../../lib/codex-model.js';
 import { askCodex } from '../../lib/codex-model.js';
 import { createImageRunner } from './providers.js';
 import { productAttachments, readGeneratedPng, referenceAttachment } from './media.js';
-import { categoryPurpose as categories, shelfCoverGuide, slotAssignment, globalImageRequirements, marketLanguage, imageCopyRule } from './visual-topics.js';
+import { categoryPurpose as categories, shelfCoverGuide, slotAssignment, globalImageRequirements, marketLanguage, imageCopyRule, slotLogoRule } from './visual-topics.js';
 export { normalizePhoto, readReferenceImage } from './media.js';
-export { classifyReferences, planTopic, reviewImage } from './visual-topics.js';
+export { classifyReferences, planTopic } from './visual-topics.js';
 const schema = {
   type:'object', additionalProperties:false, required:['observations'],
   properties:{
@@ -60,13 +60,14 @@ export async function derivePrompt(options, run = createImageRunner()) {
     const [guide,rules] = await Promise.all([visualGuide(options),reverseMethod()]);
     const schemaFile = join(temp, 'reverse-schema.json');
     await writeFile(schemaFile, JSON.stringify(schema));
-    const designs = [];
-    for (let start = 0; start < references.length; start += batchSize) {
-      const packet = references.slice(start, start + batchSize);
+    const designs = references.map((ref,i)=>({number:i+1,source:ref.source,evidence:ref.designEvidence}));
+    const missing = designs.filter(row=>!row.evidence);
+    for (let start = 0; start < missing.length; start += batchSize) {
+      const packet = missing.slice(start, start + batchSize);
       const images = [];
       const labels = [];
-      for (const [offset, reference] of packet.entries()) {
-        const number = start + offset + 1;
+      for (const {number} of packet) {
+        const reference = references[number-1];
         try { images.push(await referenceAttachment(reference.url, temp, 'reference-' + number,reference.bytes)); }
         catch (error) { throw Error(`参考图 ${number}（${reference.title || reference.id || '已选竞品'}）读取失败。\n${error.message}`); }
         labels.push({number, title:reference.title, role:reference.role,source:reference.source});
@@ -80,31 +81,41 @@ export async function derivePrompt(options, run = createImageRunner()) {
           !labels.every(({number}) => result.observations.some(row => row.number === number && typeof row.evidence === 'string' && row.evidence.trim()))) {
         throw Error('视觉模型未逐张返回所选参考图的分析，请重试。');
       }
-      designs.push(...result.observations);
+      for (const design of packet) {
+        const number = design.number;
+        const {evidence} = result.observations.find(row => row.number === number);
+        design.evidence = evidence.trim();
+      }
+      await options.saveDesigns?.(packet.map(({number,evidence})=>({ref:references[number-1],evidence})));
     }
     const promptSchema = join(temp,'prompt-schema.json');
     await writeFile(promptSchema, JSON.stringify({type:'object',additionalProperties:false,
       required:['prompt'],properties:{prompt:{type:'string'}}}));
     const result = await run('analyze',{cwd:temp, images:[], schema:promptSchema, prompt:[
-      '根据全部参考图反推稿，为本品写一份可直接出图的中文提示词。从中选一张最能讲清本图主题的设计作为主构图，其他图只借能补足信息的细节。',
+      '综合全部参考图反推稿，为本品写一份可直接出图的中文提示词。优先从适合本图主题的品类库设计中选主构图，同时借鉴当前竞品图中有助于表达主题的角度、动作或细节。只有当前竞品图时，从中选主构图。',
       '把选中的手法落实为镜头指令：从哪一侧看、主体落在哪里、哪个部位先被看见、怎样用视角或辅助小图解释功能。场景交代具体任务，强调色落在需要买家注意的位置。成稿应脱离参考图也能执行。',
-      '按用户最新要求取舍。用户指定白底时保留白底；背景未指定时，按卖点选择场景、色块或干净底色，避免把有信息的设计简化成居中陈列。',
+      '按本次选定的 topic 和 evidence 写镜头，舍弃旧稿和参考图里与当前买家问题无关的细节、标注和小窗。用户指定白底时保留白底；背景未指定时，按卖点选择场景、色块或干净底色。',
       constraints,guide,'图位与本品资料：'+brief,'各张参考图的设计反推稿：'+JSON.stringify(designs),
-      '用户当前中文稿：'+JSON.stringify(previousPrompt),'本次优化建议：'+JSON.stringify(suggestion)
+      '用户当前中文稿：'+JSON.stringify(previousPrompt),'本次优化建议：'+JSON.stringify(suggestion), slotLogoRule(options.index)
     ].join('\n')});
-    if (typeof result?.prompt !== 'string' || result.prompt.length > 30000 || !/\p{Script=Han}/u.test(result.prompt))
+    // Some CLI responses serialize the schema object inside its own prompt field.
+    let prompt = result?.prompt;
+    if (typeof prompt === 'string' && /^\s*\{\s*"prompt"\s*:/u.test(prompt)) {
+      try { prompt = JSON.parse(prompt).prompt; } catch { prompt = ''; }
+    }
+    if (typeof prompt !== 'string' || prompt.length > 30000 || !/\p{Script=Han}/u.test(prompt))
       throw Error('模型未返回有效的中文提示词，请重试。');
-    return {prompt:result.prompt.trim()};
+    return {prompt:prompt.trim()};
   } finally { await removeModelTemp(temp); }
 }
 
 export async function optimizePrompt({project, index, category, topic, evidence, prompt, suggestion}, ask = askCodex) {
   const result = await ask([
     '按用户建议优化当前图位的中文生图提示词。输出 JSON 对象 {"prompt":"完整的中文提示词"}。',
-    '保留用户已编辑的构图、商品身份、真实参数和指定逐字呈现的图内文案。保持本图主题，不新增未经证实的卖点。',
+    '以用户本次优化建议确定改动范围。只改机位或文字时保留当前主题；要求调整展示方向时，按最新入选卖点和本品依据重写镜头。保留用户指定的商品身份、真实参数和逐字文案。',
     await globalImageRequirements(), await slotAssignment({index, category}),
     '以下为图位和本品资料：' + slotBrief({project, index, category, topic, evidence}),
-    JSON.stringify({prompt, suggestion})
+    JSON.stringify({prompt, suggestion}), slotLogoRule(index)
   ].join('\n'));
   if (typeof result?.prompt !== 'string' || !/\p{Script=Han}/u.test(result.prompt) || result.prompt.length > 30000)
     throw Error('模型未返回有效的中文优化稿，请重试。');
@@ -122,12 +133,12 @@ export async function generateImage(options, run = createImageRunner()) {
     const own = await productAttachments({...options,directory:outputDir}, temp);
     const output = await run('render', {cwd:temp, images:own, prompt:[
       '生成一张正方形电商商品图，按用户最新编辑的提示词构图。',
-      own.length ? '随附 ' + own.length + ' 张图片均是本品实拍。仅用来核对商品结构、真实颜色、印字和配件。按确认稿重新布置机位、背景和光线，落实稿中指定的小窗、人物动作、空间关系和局部强调色。' : '本次没有本品照片。请按本品资料描绘主体。',
+      own.length ? '随附 ' + own.length + ' 张为项目共用的上传素材。用实拍核对商品结构、真实颜色、印字和配件，独立 Logo 的使用服从当前图位规则。按确认稿重新布置机位、背景和光线，落实稿中指定的小窗、人物动作、空间关系和局部强调色。' : '本次没有本品照片。请按本品资料描绘主体。',
       '本项目的九图技能如下。本次只渲染当前图位，依照用户编辑后的提示词出图。技能示例的商品、色彩与文案只用于说明方法。\n' + await visualGuide(options),
       constraints, '产品和图位资料：' + brief,
       '参考图的布局、色彩、焦点与卖点表达依据：' + JSON.stringify(referencePrompt),
       '风格与构图按下面用户最新编辑词执行。本品外观以本品实拍为准，所有可编辑文字服从本项目 imageCopy 规则。',
-      '用户当前确认使用的生图提示词：' + JSON.stringify(prompt)
+      '用户当前确认使用的生图提示词：' + JSON.stringify(prompt), slotLogoRule(index)
     ].join('\n')});
     const data = await readGeneratedPng(output);
     const name = `image-${index}-${randomUUID()}.png`;

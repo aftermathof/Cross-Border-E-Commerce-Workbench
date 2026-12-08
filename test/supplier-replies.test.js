@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProject, commitProject, readProject } from '../lib/project-workbook.js';
-import { execute } from '../skills/workflow/run.js';
+import { execute } from '../skills/wo-mercado-workbench/run.js';
 import { numberedSupplierQuestions, pendingSupplierReplies, supplierQuestionText, supplierReplies } from '../public/js/supplement-questions.js';
 import { createWorkbenchApp } from '../lib/workbench-app.js';
 import { launchEgoTestBrowser } from './fixtures/ego-browser.js';

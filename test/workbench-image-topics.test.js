@@ -1,9 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { classifyReferences, derivePrompt, optimizePrompt, planTopic, reviewImage } from '../skills/image-generation/engine.js';
+import { readFile } from 'node:fs/promises';
+import { classifyReferences, derivePrompt, optimizePrompt, planTopic } from '../skills/image-generation/engine.js';
 import { slotAssignment } from '../skills/image-generation/visual-topics.js';
 
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADElEQVR4nGP8zwACAAYIAQFazwZIAAAAAElFTkSuQmCC','base64');
@@ -114,7 +112,7 @@ test('维度规划核对本品证据、同类历史及改词，缺证或非法�
 });
 
 test('参考图按四张分批反推，优化建议作用于中文稿', async () => {
-  const references = Array.from({length:5},(_,i)=>({id:'r'+i,bytes:pixel}));
+  const references = Array.from({length:5},(_,i)=>({id:'r'+i,bytes:pixel,source:i<2?'品类库':'当前竞品'}));
   const draft = {prompt:'支架靠左，保留右侧空间'};
   let count = 0;
   const result = await derivePrompt({...options,project:{...options.project,market:'MX'},references,
@@ -129,13 +127,44 @@ test('参考图按四张分批反推，优化建议作用于中文稿', async ()
     assert.match(req.prompt,/80 cm/u);
     assert.equal(count,5);
     for (let i=1;i<=count;i++) assert.ok(req.prompt.includes('设计记录'+i));
+    assert.match(req.prompt,/"source":"品类库"/u);
+    assert.match(req.prompt,/"source":"当前竞品"/u);
     assert.match(req.prompt,/支架放在正中央/u);
     assert.match(req.prompt,/改在左侧/u);
+    assert.match(req.prompt.split('\n').at(-1), /当前为副图：禁止新增 Logo/u);
     assert.match(req.prompt,/"language":"墨西哥西班牙语"/u);
     return draft;
   });
   assert.equal(count,5);
   assert.deepEqual(result,draft);
+});
+
+test('图 2 重新选题时区分旧稿、当前卖点与参考图画法', async () => {
+  const project = {name:'激光水平仪',market:'BR',sellingPoints:[{point:'沿水平线排齐砖沿，沿竖线对齐砖缝',proof:'16 条水平和垂直绿线'}]};
+  const result = await planTopic({project,index:2,category:'产品展示',reusingDraft:true,
+    prompt:'放大三脚架摇柄',references:[{designEvidence:'参考图用箭头放大手柄'}]},async (operation,{prompt})=>{
+    assert.equal(operation,'analyze');
+    for (const phrase of ['沿竖线对齐砖缝','参考图用箭头放大手柄','上次保存的稿件','拿掉它，买家会漏掉哪条必要信息'])
+      assert.ok(prompt.includes(phrase),phrase);
+    assert.doesNotMatch(prompt,/在整机上标出一个关键位置，放大相同部位/);
+    return {topic:'贴砖对缝',evidence:project.sellingPoints[0].proof,conflictIndex:0,reason:''};
+  });
+  assert.equal(result.topic,'贴砖对缝');
+});
+
+test('重组复用逐图记录，只读取缺少分析的原图并保持勾选顺序',async()=>{
+  const references=[{id:'old',designEvidence:'原图观察'},{id:'new',bytes:pixel}];
+  const saved=[];
+  const draft=await derivePrompt({...options,references,saveDesigns:rows=>saved.push(...rows)},async(op,req)=>{
+    if(req.images.length) {
+      assert.equal(req.images.length,1);
+      return {observations:[{number:2,evidence:'新图观察'}]};
+    }
+    assert.ok(req.prompt.indexOf('原图观察')<req.prompt.indexOf('新图观察'));
+    return {prompt:JSON.stringify({prompt:'组合新旧参考图'})};
+  });
+  assert.deepEqual(saved,[{ref:references[1],evidence:'新图观察'}]);
+  assert.equal(draft.prompt,'组合新旧参考图');
 });
 
 test('优化中文提示词保留指定画面文案', async () => {
@@ -144,35 +173,9 @@ test('优化中文提示词保留指定画面文案', async () => {
   const revised = await optimizePrompt(input,async request=>{
     assert.ok(request.includes(input.prompt.replaceAll('"','\\"')));
     assert.ok(request.includes(input.suggestion));
+    assert.match(request.split('\n').at(-1), /当前为副图：禁止新增 Logo/u);
     return draft;
   });
   assert.deepEqual(revised,draft);
   await assert.rejects(optimizePrompt(input,async()=>({prompt:''})),/中文优化稿/u);
-});
-
-test('成图复核读取实际预览与同类旧图，重复结果按具体图位返回，矛盾结果拒绝',async t=>{
-  const directory = await mkdtemp(join(tmpdir(),'wb-visual-check-'));
-  t.after(()=>rm(directory,{recursive:true,force:true}));
-  const previewPath = join(directory,'new.png'), prior = join(directory,'old.png');
-  await Promise.all([writeFile(previewPath,pixel),writeFile(prior,pixel)]);
-  const input = {...options,previewPath,ownPhotos:[prior], topic:'安装方式',evidence:'两种支架',priorSlots:[{...options.priorSlots[0],imagePath:prior}]};
-  const duplicate={verdict:'duplicate',conflictIndex:1,reason:'两张画面都在对比能见度。'};
-  assert.deepEqual(await reviewImage(input,async (op,req)=>{
-    assert.equal(op,'analyze');
-    assert.equal(req.images.length,3);
-    assert.match(req.prompt,/最后 1 张为本品实拍/u);
-    assert.match(req.prompt,/两种固定方式/u);
-    assert.match(req.prompt,/80 cm/u);
-    assert.match(req.prompt,/文字逐字准确/u);
-    assert.notEqual(req.images[0],req.images[1]);
-    for (const image of req.images) assert.deepEqual(await readFile(image),pixel);
-    return {...duplicate,copyLanguage:'pass'};
-  }),duplicate);
-  const incorrect = await reviewImage(input,async(op,req)=>{
-    assert.match(req.prompt,/所有可编辑文字均使用巴西葡萄牙语/);
-    return {verdict:'pass',conflictIndex:0,reason:'标题含英文',copyLanguage:'wrong'};
-  });
-  assert.equal(incorrect.verdict,'uncertain');
-  assert.match(incorrect.reason,/标题含英文/);
-  await assert.rejects(reviewImage(input,async()=>({...duplicate,copyLanguage:'pass',verdict:'pass'})),/复核/);
 });

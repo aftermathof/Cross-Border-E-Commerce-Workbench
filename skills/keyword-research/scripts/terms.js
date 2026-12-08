@@ -1,7 +1,7 @@
 import { evidenceLocale, listingNumberGuide, sourceNumber, validateListingNumbers } from '../../../lib/listing-numbers.js';
 import { factExcerpts, packBySize } from '../../competitor-analysis/scripts/evidence-packets.js';
 import { reviewPassages } from '../../review-analysis/scripts/passages.js';
-import { keywordRepresentatives, reviewedKeyword } from '../../../public/js/keyword-number.js';
+import { keywordRepresentatives, reviewedKeyword, canUseInListing } from '../../../public/js/keyword-number.js';
 import { isMarketingModifier, normalizeMarketingKeyword } from '../../../public/js/keyword-marketing.js';
 import { identifierTerms, keywordHasIdentifier } from '../../../public/js/listing-identifiers.js';
 import { keywordSynonymGroups, applySynonymGroups } from './synonyms.js';
@@ -30,9 +30,7 @@ function sourceMarket(row) {
   }
   return markets.size === 1 ? [...markets][0] : undefined;
 }
-export function canUseInListing(row) {
-  return !keywordHasIdentifier(row) && !['待核实','不适用'].includes(normalizeMarketingKeyword(row).fit);
-}
+export {canUseInListing, verifiedTitleKeywordFacts} from '../../../public/js/keyword-number.js';
 
 export function keywordExtractionChanges(existing, fresh, input, batch, keepMissing, {resetSelection=false}={}) {
   fresh = fresh.filter(row=>!keywordHasIdentifier(row,input.identifiers)).map(normalizeMarketingKeyword);
@@ -262,11 +260,6 @@ function checkProfessionalGrade(row,facts) {
   return row;
 }
 
-export function verifiedTitleKeywordFacts(rows) {
-  return rows.filter(row => row.active !== false && !row.superseded && row.userVerification &&
-    row.userVerification.term === row.term && row.userVerification.zh === row.zh && canUseInListing(reviewedKeyword(row)))
-    .map(row => ({id:row.id, field:'用户核实的关键词', value:row.zh, source:'关键词勾选确认'}));
-}
 
 export function storedKeywordFit(row,input) {
   if (row.userVerification) return reviewedKeyword(row);

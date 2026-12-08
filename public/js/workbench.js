@@ -2,7 +2,7 @@ import { containsSellingAside, sellingCandidateChecked, sellingCopyText, selling
 import { awaitingSupplement, numberedSupplierQuestions, pendingSupplierReplies, supplierQuestionLabel, supplierReplies, supplementQuestions } from './supplement-questions.js';
 import { confirmAction } from './confirmation-dialog.js';
 import { translationListings, pendingFields } from './listing-translation.js';
-import { keywordCandidateChecked, keywordRepresentatives, reviewedKeyword } from './keyword-number.js';
+import { confirmedKeywordFacts, keywordCandidateChecked, keywordRepresentatives, reviewedKeyword } from './keyword-number.js';
 import { normalizeMarketingKeyword } from './keyword-marketing.js';
 import { identifierTerms, keywordHasIdentifier } from './listing-identifiers.js';
 import { renderCompetitors } from './competitor-panel.js';
@@ -1144,7 +1144,7 @@ function renderProject() {
         continue;
       }
       const storedSelling = rows(sheetNames.selling).filter(r => !r.superseded && (!r.batch || r.batch === p.batch));
-      const allSelling = sellingOptions(storedSelling,rows('本品资料'))
+      const allSelling = sellingOptions(storedSelling,[...rows('本品资料'), ...confirmedKeywordFacts(book)])
         .sort((a, b) => (Number(a.rank) || Infinity) - (Number(b.rank) || Infinity));
       if (!allSelling.length) s.append(el('p', p.sellingContext ? '现有资料还没有可采用的卖点，可在第二步补充本品资料。' : '尚未提取本批候选卖点。'));
       const tags = el('ul');

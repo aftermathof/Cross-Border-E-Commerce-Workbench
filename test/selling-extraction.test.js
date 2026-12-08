@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  bindManualSellingEvidence, prepareSellingCandidates as extract,
+  sellingProductFacts, bindManualSellingEvidence, prepareSellingCandidates as extract,
   selectedSellingCandidates, confirmSellingCandidates, sellingConfirmationFacts
 } from '../skills/selling-point-candidates/scripts/extract.js';
-import { sceneComparisons } from '../skills/workflow/writing-input.js';
+import { sceneComparisons } from '../skills/wo-mercado-workbench/writing-input.js';
 import { sellingCopyText } from '../public/js/selling-selection.js';
 
 const own = Array.from({ length: 9 }, (_, i) => ({
@@ -245,4 +245,14 @@ test('手写方向在确认时绑定本品原句，缺证据逐条提示，已�
   assert.deepEqual(sellingConfirmationFacts(bound),[]);
   assert.equal(await bindManualSellingEvidence(bound,facts,()=>{throw Error('已经核验的卖点不应再询问');}),bound);
   assert.deepEqual(selectedSellingCandidates(bound,[{...facts[0],value:'滤网不可拆。'}]),[]);
+});
+
+test('卖点只继承同批用户核实且仍勾选的原词与释义', () => {
+  const battery = {id:'battery',batch:'b',term:'bateria de 4.000 mAh',zh:'4000mAh 电池',
+    userVerification:{term:'bateria de 4.000 mAh',zh:'4000mAh 电池'}};
+  const project = {...book, sheets:{...book.sheets,关键词:[battery,{...battery,id:'unchecked',active:false},
+    {...battery,id:'changed',zh:'额外电池'}, {...battery,id:'old',batch:'old'}, {...battery,id:'auto',userVerification:null}]}};
+  const facts = sellingProductFacts(project).filter(row=>row.source==='关键词勾选确认');
+  assert.deepEqual(facts.map(row=>[row.id,row.value]), [['battery','4000mAh 电池']]);
+  assert.equal(sellingProductFacts({...project, stages:{}}).length, own.length);
 });

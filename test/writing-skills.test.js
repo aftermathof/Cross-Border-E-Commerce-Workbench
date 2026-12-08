@@ -79,7 +79,8 @@ test('详细描述按原顺序拼接双语自然段，对发布正文执行独�
     text: sections.map(part => part.text).join('\n\n'),
     zh: '适合桌面。\n\n选择角度。'
   });
-  assert.throws(() => detail({ text: 'Palabra '.repeat(199) + '127.', zh: '词语'.repeat(200) }, { market:'mx' }), /当前 199 词/);
+  const short = {text:'¡Qué bien quedan las juntas alineadas!', zh:'砖缝对齐后真漂亮！'};
+  assert.deepEqual(detail(short, {market:'mx'}), short);
   assert.throws(() => detail({ sections: [{ text: '<div>Compra aquí</div>', zh: '立即购买。' }] }), /纯文本/);
   assert.throws(() => detail({ text: 'Para el escritorio.', zh: '桌面。\n\n第二段。' }), /段落/);
 });
@@ -132,7 +133,7 @@ test('标题和详情的初稿与优化按栏目读取迭代方法并按版本�
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
   const { createProject, commitProject } = await import('../lib/project-workbook.js');
-  const { execute } = await import('../skills/workflow/run.js');
+  const { execute } = await import('../skills/wo-mercado-workbench/run.js');
   const root = await mkdtemp(join(tmpdir(), 'wb-category-methods-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const [stage, sheet, copy] of [['title','标题',exampleTitle], ['description','详细描述',exampleDescription]]) {
@@ -178,7 +179,7 @@ test('写作入口读取五点方法和模板，隔离旧批材料，错误引�
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
   const { createProject, commitProject } = await import('../lib/project-workbook.js');
-  const { execute } = await import('../skills/workflow/run.js');
+  const { execute } = await import('../skills/wo-mercado-workbench/run.js');
   const root = await mkdtemp(join(tmpdir(), 'wb-copy-review-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   let book = await createProject({
@@ -290,4 +291,17 @@ test('写作入口读取五点方法和模板，隔离旧批材料，错误引�
       ask:async()=>{throw Error('不应补造卖点');}, cases:async()=>({cases:[]})}),
     /只有 4 个/
   );
+});
+
+test('标题、五点和详情都排除资料核对备注，并保留具体安装动作', () => {
+  assert.throws(() => title({...exampleTitle, zh:'容量需进一步核对'}), /发布稿/);
+  const points = ['按键', '手柄', '外壳', '支架', '开关'].map((zh, i) =>
+    ({type:'卖点', zh, text:'Marca ' + i}));
+  assert.throws(() => bullets({points:[{...points[0], text:'Capacidade a confirmar'}, ...points.slice(1)]}), /核实/);
+  for (const note of ['这两项数值均未附带光照条件。', 'La ficha técnica no indica la distancia de prueba.',
+    'O fabricante não informa a duração da bateria.', 'Valores informados sem especificação de iluminação.']) {
+    const chinese = /数值/u.test(note);
+    assert.throws(() => detail({sections:[{text:chinese ? 'Alinhe os furos.' : note, zh:chinese ? note : '对齐孔位。'}]}), /发布稿/);
+  }
+  assert.equal(detail(exampleDescription, {market:'br'}).text, exampleDescription.text);
 });

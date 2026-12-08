@@ -9,8 +9,8 @@ import { evaluate as title } from '../skills/title-generation/scripts/validate.j
 import { evaluate as points } from '../skills/five-point-writing/scripts/validate.js';
 import { evaluate as description } from '../skills/detailed-description/scripts/validate.js';
 import { createProject, commitProject, readProject } from '../lib/project-workbook.js';
-import { validateStoredCopy } from '../skills/workflow/stored-copy.js';
-import { execute } from '../skills/workflow/run.js';
+import { validateStoredCopy } from '../skills/wo-mercado-workbench/stored-copy.js';
+import { execute } from '../skills/wo-mercado-workbench/run.js';
 import { exampleTitle, exampleDescription } from './fixtures/listing-material.js';
 
 test('历史稿的当地正文按目标市场复核数值，保留中文和型号原样', () => {
@@ -123,15 +123,18 @@ test('复核历史稿只检查当前已确认的量纲，已有事实仍按参�
   assert.throws(()=>check('20 dB'), /复核规格/);
 });
 
-test('旧稿缺少原量纲资料仍能核对双语，Excel 新写入的规格需有依据', () => {
+test('确认历史稿和 Excel 改稿时采用用户核对的规格', () => {
   const row = {text:exampleTitle.text,zh:exampleTitle.zh,id:'current',version:'historical'};
   const book = {project:{market:'BR'},sheets:{本品资料:[],版本记录:[]}};
   assert.equal(validateStoredCopy(book,'title',row).text,row.text);
-  assert.throws(()=>validateStoredCopy(book,'title',{...row,zh:'吹风机'}),/当地语言与中文/);
+  assert.doesNotThrow(()=>validateStoredCopy(book,'title',{...row,zh:'吹风机'}));
   book.sheets.版本记录.push({source:'外部 Excel',reference:'标题:current',after:row});
-  assert.throws(()=>validateStoredCopy(book,'title',row),/没有匹配量值/);
+  assert.doesNotThrow(()=>validateStoredCopy(book,'title',row));
   book.sheets.本品资料.push({field:'电压',value:'220 V'});
   assert.equal(validateStoredCopy(book,'title',row).text,row.text);
+  book.sheets.本品资料=[{field:'本品资料',value:'30 m、2 mm'}];
+  const detail={text:'Tripé de 1,2 m.',zh:'随附 1.2 米三脚架。'};
+  assert.equal(validateStoredCopy(book,'description',detail).text,detail.text);
 });
 
 test('写作保存前反馈冲突，校正后生成一版，连续失败保留这版', async t => {
@@ -158,4 +161,14 @@ test('写作保存前反馈冲突，校正后生成一版，连续失败保留�
   assert.equal(attempts,3);
   const reopened = await readProject(book.file);
   for (const sheet of ['详细描述','版本记录','案例引用']) assert.deepEqual(reopened.sheets[sheet],saved.sheets[sheet]);
+});
+
+test('工作距离、精度与三脚架高度按各自的参数核对', () => {
+  const facts = [{field:'本品资料',value:'Distância máxima de medição: 30 m\nPrecisão do laser: 2 mm'},
+    {field:'用户核实的关键词',value:'1.2 米三脚架'}];
+  const check = (text, zh) => verifySpecifications({text, zh}, {facts,market:'br',checkTranslation:true,preserveUnits:true});
+  check('Alcance de até 30 m.', '最大工作距离 30 米。');
+  check('Precisão de 2 mm.', '激光精度 2 毫米。');
+  check('Tripé de 1,2 m.', '随附 1.2 米三脚架。');
+  assert.throws(() => check('O alcance é de 1,2 m.', '工作距离 1.2 米。'), /请复核规格/);
 });

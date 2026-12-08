@@ -26,7 +26,7 @@ test('生图页按分类复用选图，逐张规划与判重，保留草稿、�
   const state = {
     projectName: '样品项目', revision: 'r0', finished: false, ownPhoto: '',
     refs: [{id:'r1', url:'/test-image.png', productId:'p1', archived:false},
-      {id:'r2', url:'/test-image.png', productId:'p2', archived:false},
+      {id:'r2', url:'/competitor-2/test-image.png', productId:'p2', archived:false},
       {id:'library', url:'/test-image.png', productId:'p3', archived:true, libraryOnly:true}],
     slots: Array.from({length:9}, (_, i) => ({
       index:i+1, category:defaultSlotCategory(i+1), prompt:'', refs:[], preview:'', confirmed:false, archived:false, review:null
@@ -206,13 +206,13 @@ test('生图页按分类复用选图，逐张规划与判重，保留草稿、�
   await button('确认入库').click();
   await button('竞品图片 1出库').waitFor();
   assert.equal(requests.at(-1).refId,'r1');
-  // An archived current image also takes priority over another checked competitor image.
+  // Both selected images count, including the competitor image outside the library.
   await page.getByRole('checkbox',{name:'选用竞品图片 2',exact:true}).check();
-  await button('本图采用案例库 1 张参考图').waitFor();
+  await button('本图采用 2 张参考图（案例库 1 张，当前竞品 1 张）').waitFor();
   await page.getByRole('checkbox',{name:'选用竞品图片 1',exact:true}).uncheck();
   await button('本图采用当前竞品 1 张参考图').waitFor();
   await page.getByRole('checkbox',{name:'选用竞品图片 1',exact:true}).check();
-  await button('本图采用案例库 1 张参考图').waitFor();
+  await button('本图采用 2 张参考图（案例库 1 张，当前竞品 1 张）').waitFor();
   await page.getByRole('checkbox',{name:'选用竞品图片 2',exact:true}).uncheck();
   await page.waitForFunction(()=>!document.querySelector('.image-selection-notice')?.textContent);
   assert.equal(state.refs[1].archived, false);
@@ -231,7 +231,7 @@ test('生图页按分类复用选图，逐张规划与判重，保留草稿、�
   assert.equal(await generate.isEnabled(),true);
   assert.ok((await button('反推提示词').boundingBox()).y < (await page.getByLabel('优化建议',{exact:true}).boundingBox()).y);
   await page.getByLabel('优化建议',{exact:true}).fill('放大接口');
-  assert.equal(await generate.isDisabled(),true);
+  assert.equal(await generate.isEnabled(),true);
   await prompt.fill('突出表面纹理');
   await button('按建议优化提示词').click();
   await waitValue('放大接口并保留纹理');
@@ -239,15 +239,10 @@ test('生图页按分类复用选图，逐张规划与判重，保留草稿、�
   await prompt.fill('放大接口，保留产品纹理');
   await generate.click();
   await button('放大查看第 1 张预览').click();
-  const [window] = await Promise.all([
-    page.context().waitForEvent('page'),
-    page.getByRole('link', {name:'独立窗口查看'}).click()
-  ]);
-  await window.waitForURL('**/test-image.png');
-  await window.locator('img').evaluate(img => img.decode());
+  assert.equal(await page.getByRole('link',{name:'独立窗口查看'}).count(),0);
+  await page.getByRole('dialog').getByRole('img').evaluate(img => img.decode());
   assert.equal(requests.at(-1).prompt,'放大接口，保留产品纹理');
   assert.equal('promptZh' in requests.at(-1),false);
-  await window.close();
   await page.keyboard.press('Escape');
   await button('确认这张图').click();
   await button('已确认').waitFor();
@@ -348,17 +343,19 @@ test('生图页按分类复用选图，逐张规划与判重，保留草稿、�
   assert.equal(await generate.isDisabled(),true);
   await prompt.fill('对比两种接口的大小');
   await generate.click();
-  await page.getByText(/内容重复（第 1 张）/).waitFor();
+  await button('放大查看第 2 张预览').waitFor();
+  assert.equal(await page.getByText(/内容重复（第 1 张）/).count(),0);
   assert.equal(requests.at(-1).prompt,'对比两种接口的大小');
-  assert.equal(await button('确认这张图').isDisabled(),true);
+  assert.equal(await button('确认这张图').isEnabled(),true);
   assert.equal(await button('第 2 张成品图入库').isDisabled(),true);
   await page.reload();
-  await page.getByText(/内容重复（第 1 张）/).waitFor();
+  await button('放大查看第 2 张预览').waitFor();
+  assert.equal(await page.getByText(/内容重复（第 1 张）/).count(),0);
   nextReview = {verdict:'uncertain',conflictIndex:0,reason:'画面不能辨明安装方式'};
   await generate.click();
   await page.locator('.image-preview .image-review').waitFor({state:'detached'});
   assert.equal(await page.getByText(/内容待核对|画面不能辨明安装方式/).count(),0);
-  assert.equal(await button('确认这张图').isDisabled(),true);
+  assert.equal(await button('确认这张图').isEnabled(),true);
   await prompt.fill('展示安装过程');
   await generate.click();
   await button('确认这张图').click();

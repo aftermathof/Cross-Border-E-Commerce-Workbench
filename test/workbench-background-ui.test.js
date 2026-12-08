@@ -32,7 +32,7 @@ test('删除立即隐藏，可切换和刷新，失败时恢复项目，成功�
       throw Error('请保存并关闭 Excel。');
     }
     if (process.env.WORKBENCH_REAL_CLI_TEST === '1') return runWorkbenchCLI(request, controls);
-    return (await import('../skills/workflow/run.js')).execute(request);
+    return (await import('../skills/wo-mercado-workbench/run.js')).execute(request);
   }}).listen(0, '127.0.0.1');
   t.after(() => new Promise(resolve => server.close(resolve)));
   await new Promise(resolve => server.once('listening', resolve));

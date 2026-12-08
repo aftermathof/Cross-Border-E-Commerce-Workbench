@@ -54,26 +54,13 @@ function productImage(source, label, local = false) {
   return img;
 }
 
-export function openPhoto(source, label, opener, {local, separateWindow}) {
+export function openPhoto(source, label, opener, {local}) {
   const viewer = node('dialog',null,'competitor-photo-viewer');
   viewer.setAttribute('aria-label',label);
   const close = node('button','关闭大图','button');
   close.type = 'button';
   close.onclick = () => viewer.close();
-  if (separateWindow) {
-    const toolbar = node('div',null,'actions photo-viewer-actions');
-    const external = node('a','独立窗口查看','button');
-    external.href = source;
-    external.target = '_blank';
-    external.rel = 'noopener noreferrer';
-    external.onclick = event => {
-      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      event.preventDefault();
-      window.open(external.href, '_blank', 'popup,width=960,height=900,noopener,noreferrer');
-    };
-    toolbar.append(external, close);
-    viewer.append(toolbar);
-  } else viewer.append(close);
+  viewer.append(close);
   viewer.append(productImage(source,label,local));
   (opener.closest('dialog') || opener.closest('#content') || document.body).append(viewer);
   viewer.addEventListener('close',() => { viewer.remove(); if (opener.isConnected) opener.focus(); },{once:true});
@@ -83,12 +70,12 @@ export function openPhoto(source, label, opener, {local, separateWindow}) {
   return viewer;
 }
 
-export function photoButton(source, label, {local = false, separateWindow = false} = {}) {
+export function photoButton(source, label, {local = false} = {}) {
   const button = node('button',null,'competitor-photo');
   button.type = 'button';
   button.setAttribute('aria-label','放大查看' + label);
   button.append(productImage(source,label,local));
-  button.onclick = () => openPhoto(source,label,button,{local,separateWindow});
+  button.onclick = () => openPhoto(source,label,button,{local});
   return button;
 }
 

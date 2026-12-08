@@ -372,7 +372,7 @@ test('双市场独立类目表：同时提交两个商品、重复入库及相�
 
 test('一键入库拒绝未完成、缺少确认、过期请求与错误链接；正式写库后可重试同步项目',async t => {
   const {run,options} = await sandbox(t);
-  const {runCaseWorkflow} = await import('../skills/workflow/case-actions.js');
+  const {runCaseWorkflow} = await import('../skills/wo-mercado-workbench/case-actions.js');
   const book = {id:'draft-project',revision:24,project:{market:'BR',categoryId:'MLB123',categoryName:'手持风扇',
     localName:'Ventilador portátil',price:88,currency:'BRL',flow:'description'},stages:{},
     sheets:{本品资料:[{field:'电压',value:'220 V'}],版本记录:[],案例引用:[],本品复盘:[]}};

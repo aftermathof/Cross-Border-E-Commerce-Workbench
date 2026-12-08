@@ -1,8 +1,8 @@
+import { containsEvidenceNote } from '../../../public/js/selling-selection.js';
 import { validateListingNumbers } from '../../../lib/listing-numbers.js';
 import { verifySpecifications } from '../../../lib/listing-specifications.js';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-const MIN_WORDS = 200;
 const text = (value) => (typeof value === 'string' ? value.replaceAll('\r\n', '\n').trim() : '');
 const paragraphs = (value) =>
   text(value)
@@ -55,6 +55,7 @@ export function evaluate(raw, material = {}) {
     }
     if (paragraphs(local).length !== 1 || paragraphs(chinese).length !== 1)
       throw Error('每个结构项须对应一组双语段落。');
+    if ([local, chinese].some(containsEvidenceNote)) throw Error('发布稿请直接写有依据的规格和使用结果，将资料缺口留在内部底稿。');
     validateListingNumbers(local, material.market);
     if (material.facts) verifySpecifications({text:local, zh:chinese}, {
       ...material, preserveUnits:true, checkTranslation:true
@@ -65,10 +66,6 @@ export function evaluate(raw, material = {}) {
   });
   const local = checked.map((p) => p.text).join('\n\n');
   verifyDescriptionLanguage(local, material.market);
-  const segmenter = new Intl.Segmenter(material.market?.toLowerCase() === 'mx' ? 'es-MX' : 'pt-BR', { granularity: 'word' });
-  const words = [...segmenter.segment(local)].filter(({ segment, isWordLike }) =>
-    isWordLike && /\p{L}/u.test(segment)).length;
-  if (words < MIN_WORDS) throw Error('详细描述当地语言正文至少 ' + MIN_WORDS + ' 词，当前 ' + words + ' 词。');
   return { text: local, zh: checked.map((p) => p.zh).join('\n\n') };
 }
 

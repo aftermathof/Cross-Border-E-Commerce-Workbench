@@ -5,7 +5,7 @@ export { verifySpecifications };
 import { validateDescription } from '../engine.js';
 import { identifierTerms } from '../../../public/js/listing-identifiers.js';
 
-export function evaluate(raw, material = {}) {
+export function evaluate(raw, material = {}, {specificationsConfirmed = false} = {}) {
   const terms = material.identifiers || identifierTerms({project:material.product,sheets:{本品资料:material.facts}});
   const result = validateDescription(raw, undefined, material.market, terms);
   const allowed = new Set((material.facts || []).map((row) => row.id));
@@ -22,13 +22,13 @@ export function evaluate(raw, material = {}) {
     seen.add(key);
     const cited = raw.points[index].factIds;
     if (cited === undefined && !candidates) {
-      if (material.facts) verifySpecifications(point, { ...material, preserveUnits:true, checkTranslation:true });
+      if (material.facts && !specificationsConfirmed) verifySpecifications(point, { ...material, preserveUnits:true, checkTranslation:true });
       return point;
     }
     if (!Array.isArray(cited) || !cited.length || cited.some((id) => !allowed.has(id))) {
       throw Error('每条所引事实编号必须属于本次提供的已确认本品资料。');
     }
-    verifySpecifications(point, {
+    if (!specificationsConfirmed) verifySpecifications(point, {
       ...material, preserveUnits:true, checkTranslation:true, citedFactIds:cited
     });
     if (!candidates) return { ...point, factIds: [...new Set(cited)] };

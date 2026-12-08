@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import { verifySpecifications, verifyStoredSpecifications } from '../lib/listing-specifications.js';
 import { evaluate as bullets } from '../skills/five-point-writing/scripts/validate.js';
 import { confirmExternal, commitProject, lookupCategory, readProject } from '../lib/project-workbook.js';
-import { execute } from '../skills/workflow/run.js';
+import { execute } from '../skills/wo-mercado-workbench/run.js';
+import { runCaseAction } from '../lib/case-library.js';
 import { exampleTitle, examplePoints, exampleDescription } from './fixtures/listing-material.js';
 
 const manual = {id:'typed',field:'本品资料',source:'用户输入',confirmed:true,value:'两档风速，额定功率 1200 W'};
@@ -71,7 +72,7 @@ test('更正中的否定值和买家提问不作本品证据，不确定值要�
   assert.throws(()=>verifySpecifications({zh:'低档工作噪声70分贝'},{facts:conditions}),/复核规格/);
 });
 
-test('Excel 修改报告的一项只覆盖该项，错误稿不能保存、确认或入库', async t => {
+test('Excel 更正用于新稿校验，已由用户确认的规格可以入库', async t => {
   const root = await mkdtemp(join(tmpdir(),'wb-user-spec-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
   let book = await execute({action:'create',root,data:{market:'br',category:'MLB5412',name:'样品',price:99,
@@ -104,9 +105,13 @@ c.value=c.value.replace('风速九档','风速四档');w.save(sys.argv[1])`,book
   const run = (action,data,ask=async()=>draft(9))=>execute({action,file:book.file,root,data},null,{ask,
     cases:async(action)=>{assert.equal(action,'select');return {cases:[]};}});
   await assert.rejects(run('write',{stage:'description'}),/复核规格/);
-  await assert.rejects(run('confirm',{stage:'description'}),/复核规格/);
-  book=await commitProject(book.file,{expectedRevision:book.revision,project:{flow:'complete'},stages:{description:{status:'confirmed'}}});
-  await assert.rejects(run('caseArchiveOwn',{confirmed:true,expectedRevision:book.revision}),/复核规格/);
+  book=await run('confirm',{stage:'description'});
+  assert.equal(book.stages.description.status,'confirmed');
+  const cases=(action,payload)=>runCaseAction(action,payload,{casesDir:join(root,'cases')});
+  await execute({action:'caseArchiveOwn',file:book.file,root,data:{stage:'description',confirmed:true,expectedRevision:book.revision}},
+    null,{cases,ask:async()=>({})});
+  const inventory=await cases('list',{market:'br',categoryId:book.project.categoryId});
+  assert.equal(inventory.cases[0].description,draft(9).text);
   const saved=await run('write',{stage:'description'},async()=>draft(6));
   assert.equal(saved.sheets.详细描述.find(r=>r.id==='current').text,draft(6).text);
 

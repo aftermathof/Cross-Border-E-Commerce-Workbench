@@ -411,7 +411,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       label.append(node('span','图片来源'), select);
       toolbar.append(label);
     } else source = 'all';
-    toolbar.append(node('span','同类优先采用已勾选的案例库图片；未选库图时采用已勾选的当前竞品图片。','muted'));
+    toolbar.append(node('span','本图参考同类已勾选的图片，优先借鉴案例库图片的构图。','muted'));
     const filters = node('div', undefined, 'image-group-filters');
     filters.setAttribute('role','group');
     filters.setAttribute('aria-label','参考图分类');
@@ -667,7 +667,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       index:active, prompt:draft.prompt, suggestion:draft.suggestion
     }, suggest));
     const generate = button('确认提示词并生成图片', () => mutate('generate', {
-      index:active, prompt:draft.prompt
+      index:active, prompt:draft.prompt, renderRevision:selectedSlot().renderRevision
     }, generate), 'primary');
     derive.dataset.focus = 'derive';
     suggest.dataset.focus = 'suggest';
@@ -679,7 +679,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     const previewTitle = node('h3');
     const label = '第 ' + active + ' 张预览';
     const shown = slot.preview || slot.confirmedPreview;
-    const frame = shown ? photoButton(shown, label, {local:true, separateWindow:true}) : node('div', '等待生成预览', 'image-placeholder');
+    const frame = shown ? photoButton(shown, label, {local:true}) : node('div', '等待生成预览', 'image-placeholder');
     const approval = node('div', undefined, 'actions');
     const confirm = button('确认这张图', () => mutate('confirm', {index:active}, confirm), 'primary');
     confirm.dataset.focus = 'confirm';
@@ -688,15 +688,10 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     if (slot.confirmed && active < state.slots.length)
       approval.append(button('下一张', () => selectSlot(active + 1, '.image-editor textarea')));
     preview.append(previewTitle, frame);
-    if (slot.preview && !slot.confirmed && slot.review?.verdict === 'duplicate') {
-      const {conflictIndex,reason} = slot.review;
-      const conflict = conflictIndex ? '（第 ' + conflictIndex + ' 张）' : '';
-      preview.append(node('p','内容重复' + conflict + '。' + (reason || '请更新预览并检查本张内容。'),'image-review'));
-    }
     preview.append(approval);
     if (slot.preview && slot.confirmedPreview && slot.preview !== slot.confirmedPreview) {
       const previous = node('div', undefined, 'image-own-photo actions');
-      previous.append(photoButton(slot.confirmedPreview, '上次已确认图', {local:true, separateWindow:true}), node('span', '上次已确认', 'muted'));
+      previous.append(photoButton(slot.confirmedPreview, '上次已确认图', {local:true}), node('span', '上次已确认', 'muted'));
       preview.append(previous);
     }
     pair.append(editor, preview);
@@ -723,14 +718,20 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       const changed = draft.prompt !== (slot.prompt || '') || Boolean(draft.suggestion);
       const effectiveRefs = preferredReferences(visibleChoices(),slot.category);
       const selected = effectiveRefs.length;
-      refsLink.textContent = selected ? '本图采用' + (isLibraryReference(effectiveRefs[0]) ? '案例库' : '当前竞品') + ' ' + selected + ' 张参考图' : '为本类选择参考图';
+      const libraryCount = effectiveRefs.filter(isLibraryReference).length;
+      const currentCount = selected - libraryCount;
+      if (libraryCount && currentCount) {
+        refsLink.textContent = `本图采用 ${selected} 张参考图（案例库 ${libraryCount} 张，当前竞品 ${currentCount} 张）`;
+      } else {
+        refsLink.textContent = selected ? '本图采用' + (libraryCount ? '案例库' : '当前竞品') + ' ' + selected + ' 张参考图' : '为本类选择参考图';
+      }
       const locked = busy || state.finished || Boolean(blocker);
-      const hasPrompt = Boolean(slot.prompt?.trim() && draft.prompt.trim());
+      const hasPrompt = Boolean(draft.prompt.trim());
       const hasSuggestion = Boolean(draft.suggestion.trim());
-      derive.disabled = locked || !selected || (hasPrompt && hasSuggestion);
-      suggest.disabled = locked || !selected || !hasPrompt || !hasSuggestion;
-      generate.disabled = locked || !selected || !hasPrompt || hasSuggestion;
-      confirm.disabled = busy || state.finished || Boolean(blocker) || !slot.preview || changed || slot.confirmed || slot.review?.verdict !== 'pass';
+      derive.disabled = locked || !selected || (Boolean(slot.prompt?.trim()) && hasPrompt && hasSuggestion);
+      suggest.disabled = locked || !hasPrompt || !hasSuggestion;
+      generate.disabled = locked || !hasPrompt;
+      confirm.disabled = busy || state.finished || Boolean(blocker) || !slot.preview || changed || slot.confirmed;
       confirm.textContent = slot.confirmed && !changed ? '已确认' : '确认这张图';
       inventory.disabled = busy || (!slot.archived && (!slot.confirmed || changed));
       previewTitle.textContent = !slot.preview && slot.confirmedPreview ? '上次已确认图' :

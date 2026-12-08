@@ -9,7 +9,7 @@ import { createWorkbenchApp } from '../lib/workbench-app.js';
 import { runCaseAction } from '../lib/case-library.js';
 import { readProject } from '../lib/project-workbook.js';
 import { runWorkbenchCLI } from '../lib/workbench-cli.js';
-import { execute } from '../skills/workflow/run.js';
+import { execute } from '../skills/wo-mercado-workbench/run.js';
 import { exampleDescription, exampleMapping, exampleTerm, exampleTitle } from './fixtures/listing-material.js';
 
 test('历史卖点打开即按已勾选和未勾选分组，切换后保留原组内顺序和证据', {

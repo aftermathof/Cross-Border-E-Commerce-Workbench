@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createProject,commitProject,readProject } from '../lib/project-workbook.js';
 import { runCaseAction } from '../lib/case-library.js';
-import { execute } from '../skills/workflow/run.js';
+import { execute } from '../skills/wo-mercado-workbench/run.js';
 
 test('库检索失败先暂停，重试后先落库内快照再外采，已存在但价外的商品也跳过', async t => {
   const root = await mkdtemp(join(tmpdir(),'wb-library-first-'));

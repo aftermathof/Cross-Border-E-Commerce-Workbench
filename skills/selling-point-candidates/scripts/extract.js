@@ -6,7 +6,12 @@ import { canUseInListing } from '../../keyword-research/scripts/terms.js';
 import { isPriceDimension } from '../../../public/js/price-fields.js';
 import { usableReviewThemes, usableComparisons } from '../../review-analysis/scripts/passages.js';
 import { packBySize, evidenceExcerpts, scooterWheelDimension } from '../../competitor-analysis/scripts/evidence-packets.js';
+import { confirmedKeywordFacts } from '../../../public/js/keyword-number.js';
 export { sellingConfirmationFacts };
+
+export function sellingProductFacts(book) {
+  return [...listingFacts(book), ...confirmedKeywordFacts(book)];
+}
 
 const text = (value) => (typeof value === 'string' ? value.trim() : '');
 const key = (value) =>
@@ -84,7 +89,7 @@ async function auditSellingEvidence(rows,byFact,ask) {
   for (const packet of packBySize(rows,r=>r.proof.length+r.point.length+r.feature.length,3600,8)) {
     const claims=packet.map((row,i)=>({number:i+1,point:row.point,feature:row.feature,benefit:row.benefit,scenario:row.scenario,
       proof:row.factQuotes.map(q=>({field:byFact.get(q.factId).field,question:byFact.get(q.factId).supplierQuestion,quote:q.quote}))}));
-    const verdict=await ask('核验候选卖点与本品原文。只根据每项给出的本品引文及对应的供应商问题，逐项检查功能、使用条件和收益。语义等价或可直接得出的操作收益可通过；凭空增加的功能、比较、承诺、性能或不符工况的说法应剔除。同时检查该项是否提供确定功能、能直接完成的操作或对使用有价值的参数。仅描述壳色、解释型号、帮助核实规格或避免买错的条目不通过。锁定等真实功能带来的使用收益可通过。返回 {"supported":[通过项的整数序号]}，无可用项返回空数组。\n'+JSON.stringify(claims),'正在核验候选卖点的本品依据');
+    const verdict=await ask('核验候选卖点与本品原文。只根据每项给出的本品引文及对应的供应商问题，逐项检查功能、使用条件和收益。语义等价或可直接得出的操作收益可通过；凭空增加的功能、比较、承诺、性能或不符工况的说法应剔除。同时检查该项是否提供确定功能、能直接完成的操作或对使用有价值的参数。声称随箱配备某件物品时，引文须能证明当前规格包含它，单凭兼容或另购说明不通过。仅描述壳色、解释型号、帮助核实规格或避免买错的条目不通过。行业标配的例行操作（如收纳时锁摆锤）不通过。只有抽象功能名、读后仍不知道最终能做成什么的条目也不通过。已确认的数量、容量或高度能解释使用差异时应具体写出。返回 {"supported":[通过项的整数序号]}，无可用项返回空数组。\n'+JSON.stringify(claims),'正在核验候选卖点的本品依据');
     if (!Array.isArray(verdict?.supported) || verdict.supported.some(n=>!Number.isInteger(n) || n<1 || n>packet.length))
       throw Error('卖点核验未返回有效的条目编号，请重试。');
     accepted.push(...packet.filter((_,i)=>verdict.supported.includes(i+1)));
@@ -247,7 +252,7 @@ async function completeProposals(proposals, inputs, ask) {
 export async function prepareSellingCandidates(book, ask) {
   const batch = book.project.batch;
   const prior = scopeRows(book, '卖点提取');
-  const { facts, questions } = splitProductInputs([...listingFacts(book),...sellingConfirmationFacts(prior)]);
+  const { facts, questions } = splitProductInputs([...sellingProductFacts(book),...sellingConfirmationFacts(prior)]);
   const reviews = usableReviewThemes(scopeRows(book, '评论原文'));
   const analysis = usableComparisons(scopeRows(book, '竞品分析'),reviews).filter(r=>!isPriceDimension(r.dimension) &&
     !scooterWheelDimension(book.project.name,r.competitor,r.dimension));
@@ -301,7 +306,7 @@ export async function prepareSellingCandidates(book, ask) {
       boundary: r.boundary
     }))
   };
-  const signature = digest(['selling-evidence-v3',batch, inputs]);
+  const signature = digest(['selling-evidence-v4',batch, inputs]);
   if (book.project.sellingContext === signature) return null;
   const [mappingPrompt, template] = await Promise.all(
     ['../prompts/painpoint-mapping-prompt.md', '../templates/extraction.json'].map((f) =>
@@ -314,7 +319,7 @@ export async function prepareSellingCandidates(book, ask) {
   if (facts.length) {
     const compactFacts=[];
     for(const f of inputs.facts) {
-      const segments=await evidenceExcerpts([f.value],book.project.name+' · '+f.field,ask,Math.max(300,Math.floor(6000/facts.length)));
+      const segments=await evidenceExcerpts([f.value],book.project.name+' · '+f.field+' · 如有配件清单，保留当前规格的随附或另购原句及对应数量',ask,Math.max(300,Math.floor(6000/facts.length)));
       if (segments.length) compactFacts.push({...f,value:segments.join('\n')});
     }
     const usedReviews=new Set();

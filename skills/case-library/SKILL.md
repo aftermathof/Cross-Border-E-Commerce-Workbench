@@ -5,7 +5,7 @@ description: 在美客多工作台将竞品或本品确认稿写入品类工作�
 
 # 品类案例库
 
-第二步的竞品入库和第七步的本品入库由[工作流](../workflow/case-actions.js)发起。两者都从已保存项目回读商品，不接受命令行直接提交归档文案。工作流通过 `runCaseAction(action, payload)` 调用品类库。
+第二步的竞品入库和第七步的本品入库由[工作流](../wo-mercado-workbench/case-actions.js)发起。两者都从已保存项目回读商品，不接受命令行直接提交归档文案。工作流通过 `runCaseAction(action, payload)` 调用品类库。
 
 独立查询可在项目根目录运行 `node lib/case-library.js <action>`，从标准输入传 UTF-8 JSON，标准输出返回 JSON。市场填 `br` 或 `mx`，`categoryId` 取自项目已核实的末级类目。归档还需中文 `categoryName`，可传当地名称 `localName`。
 
@@ -86,3 +86,5 @@ description: 在美客多工作台将竞品或本品确认稿写入品类工作�
 核对入库结果时，先查品类簿的商品页，再查项目中的入库回执。品类簿已写成但项目回执写入失败时，关闭占用工作簿的 Excel，核对项目版本，再从原入口重试。原始商品、栏目和入库版本都应能对应。
 
 [使用入口和测试](README.md) · [借鉴点适用范围](references/decision-guide.md) · [借鉴点示例](templates/example.tsv)
+
+复用写法时先辨认竞品的差异与买家最后能完成的动作。入库原文与历史反馈保留原样；新稿仅借鉴本品有依据、有选款价值的表述。

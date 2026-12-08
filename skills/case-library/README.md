@@ -8,7 +8,7 @@
 | --- | --- |
 | [业务步骤](SKILL.md) | 查询、归档、引用与复盘的输入、产出和重试方式 |
 | [判断方法](references/decision-guide.md)和[示例](templates/example.tsv) | 判断能借鉴的写法、使用条件和原文出处 |
-| [工作流](../workflow/case-actions.js) | 从项目回读确认稿，先写品类库再记项目回执 |
+| [工作流](../wo-mercado-workbench/case-actions.js) | 从项目回读确认稿，先写品类库再记项目回执 |
 | [案例接口](../../lib/case-library.js)和[工作簿脚本](workbook.py) | 校验商品身份、查询、选取、归档和移除 |
 | [复盘脚本](category-review.js) | 按栏目核对版本和引用原文 |
 

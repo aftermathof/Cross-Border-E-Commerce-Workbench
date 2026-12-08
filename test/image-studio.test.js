@@ -6,10 +6,112 @@ import { join } from 'node:path';
 import { createWorkbenchApp } from '../lib/workbench-app.js';
 import { createProject, commitProject, readProject, readStudioImage } from '../lib/project-workbook.js';
 import { runCaseAction } from '../lib/case-library.js';
-import { execute } from '../skills/workflow/run.js';
+import { execute } from '../skills/wo-mercado-workbench/run.js';
 
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADElEQVR4nGP8zwACAAYIAQFazwZIAAAAAElFTkSuQmCC','base64');
 const productPhoto = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGNkYGhgYGBgYgADAAWqAITDD4JjAAAAAElFTkSuQmCC','base64');
+
+test('手填提示词直接生成，点击前和出图期间的资料更新均保留',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'wb-direct-render-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const book=await createProject({projectsDir:root,name:'样品',market:'br',category:'MLB5412',price:120});
+  const prompt='白底展示三脚架。';
+  const imageEngine={async generateImage({project,directory,prompt:received}){
+    assert.equal(received,prompt);
+    assert.ok(project.facts.some(f=>f.value==='黑色三脚架'));
+    const latest=await readProject(book.file,{readOnly:true});
+    await commitProject(book.file,{expectedRevision:latest.revision,append:{本品资料:[{id:'height',field:'高度',value:'1.2 米',confirmed:true}]}});
+    await writeFile(join(directory,'preview.png'),pixel);
+    return 'preview.png';
+  }};
+  const server=createWorkbenchApp({root,cases:async()=>({cases:[]}),imageEngine}).listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const url='http://127.0.0.1:'+server.address().port+'/api/v2/projects/'+encodeURIComponent(book.id)+'/images';
+  const initial=await (await fetch(url)).json();
+  await commitProject(book.file,{expectedRevision:book.revision,append:{本品资料:[{id:'color',field:'实物',value:'黑色三脚架',confirmed:true}]}});
+  const post=()=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+    revision:initial.revision,renderRevision:initial.slots[0].renderRevision,action:'generate',index:1,prompt})});
+  const response=await post();
+  const result=await response.json();
+  assert.equal(response.status,200,result.error);
+  assert.equal(result.slots[0].prompt,prompt);
+  assert.ok(result.slots[0].preview);
+  assert.equal((await post()).status,409);
+  const saved=await readProject(book.file,{readOnly:true});
+  assert.equal(saved.sheets.本品资料.find(r=>r.id==='height').value,'1.2 米');
+});
+
+test('反推时本品资料更新，保留原稿和逐图分析并用新资料重组',async t=>{
+  const root = await mkdtemp(join(tmpdir(),'wb-recompose-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const b = await createProject({projectsDir:root,name:'相机',market:'br',category:'MLB5412',price:120});
+  const listing = {id:'a',平台:'美客多',商品ID:'MLB1234567890',标题:'Camera',
+    链接:'https://produto.mercadolivre.com.br/MLB-1234567890-camera',主图及轮播图:['https://http2.mlstatic.com/cover.png']};
+  const before = await commitProject(b.file,{expectedRevision:b.revision,append:{'官网竞品':[listing]}});
+  const drafts = [];
+  const engine = {
+    async planTopic({project}) {
+      const topic = project.facts.some(row=>row.value==='金属底座')?'金属底座':'整机外形';
+      return {topic,evidence:topic,conflictIndex:0};
+    },
+    async derivePrompt({topic,references,saveDesigns}) {
+      const [ref] = references;
+      if (!drafts.length) {
+        await saveDesigns([{ref,evidence:'俯拍展示底座'}]);
+        await commitProject(b.file,{expectedRevision:before.revision,append:{'本品资料':[
+          {id:'base',field:'结构',value:'金属底座',confirmed:true,source:'供应商'}]}});
+      } else {
+        assert.equal(ref.designEvidence,'俯拍展示底座');
+        const interim = await readProject(b.file,{readOnly:true});
+        assert.equal(interim.imageStudio.slots[0].prompt,'展示整机外形');
+      }
+      drafts.push(topic);
+      return {prompt:'展示'+topic};
+    }
+  };
+  const srv=createWorkbenchApp({root,cases:async()=>({cases:[]}),imageEngine:engine}).listen(0,'127.0.0.1');
+  await new Promise(resolve=>srv.once('listening',resolve));
+  t.after(()=>new Promise(resolve=>srv.close(resolve)));
+  const url='http://127.0.0.1:'+srv.address().port+'/api/v2/projects/'+encodeURIComponent(b.id)+'/images';
+  const initial=await (await fetch(url)).json();
+  const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action:'prompt',index:1,revision:initial.revision})});
+  const result=await response.json();
+  assert.equal(response.status,200,result.error);
+  assert.deepEqual(drafts,['整机外形','金属底座']);
+  assert.equal(result.slots[0].prompt,'展示金属底座');
+  assert.equal((await (await fetch(url)).json()).slots[0].prompt,'展示金属底座');
+});
+
+test('参考图按官网销量榜卡片的类目和排名归档价格', async t=>{
+  const root = await mkdtemp(join(tmpdir(),'wb-ranking-image-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const book = await createProject({projectsDir:root,name:'榜单竞品',market:'br',category:'MLB5412',price:120});
+  const categoryId = book.project.categoryId;
+  const ranking = 'https://www.mercadolivre.com.br/mais-vendidos/'+categoryId;
+  const row = {id:'ranking-7',平台:'美客多',商品ID:'MLB1234567890',标题:'Camera',
+    链接:'https://produto.mercadolivre.com.br/MLB-1234567890-camera',主图及轮播图:['https://http2.mlstatic.com/cover.png'],
+    价格:120,币种:'BRL',价格核对状态:'已核实',价格依据:'美客多官网销量榜',价格证据位置:ranking,
+    榜单证据位置:ranking,榜单类目ID:categoryId,排名:7};
+  await commitProject(book.file,{expectedRevision:book.revision,append:{'官网竞品':[row]}});
+  const cases = (op,payload)=>runCaseAction(op,payload,{casesDir:join(root,'案例')});
+  const imageEngine = {readReferenceImage:async()=>pixel};
+  const server = createWorkbenchApp({root,cases,imageEngine}).listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const url = 'http://127.0.0.1:'+server.address().port+'/api/v2/projects/'+encodeURIComponent(book.id)+'/images';
+  const view = await (await fetch(url)).json();
+  const response = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action:'archiveRef',revision:view.revision,refId:view.refs[0].id,archived:true})});
+  const saved = await response.json();
+  assert.equal(response.status,200,saved.error);
+  assert.equal(saved.refs[0].archived,true);
+  const [item] = (await cases('list',{market:'br',categoryId})).cases;
+  assert.equal(item.productId,row.商品ID);
+  assert.equal(item.price,row.价格);
+  assert.deepEqual(item.priceRanking,{url:ranking,categoryId,rank:7});
+});
 
 test('参考图批量变更一次写入，重试与旧版本冲突不覆盖新选择', async t=>{
   const root = await mkdtemp(join(tmpdir(),'wb-reference-choices-'));
@@ -54,7 +156,7 @@ test('参考图批量变更一次写入，重试与旧版本冲突不覆盖新�
   assert.equal(reopened.imageStudio.referenceChoices[local].selected,false);
 });
 
-test('首图固定，旧合并类按像素复判；默认优先读取同类库图，取消后回退竞品',async t=>{
+test('首图固定，旧合并类按像素复判；同类库图优先并保留已选竞品图',async t=>{
   const root = await mkdtemp(join(tmpdir(),'wb-priority-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
   const book = await createProject({projectsDir:root,name:'图库优先',market:'br',category:'MLB5412',price:120});
@@ -103,7 +205,7 @@ test('首图固定，旧合并类按像素复判；默认优先读取同类库�
   assert.equal(view.refs.find(r=>r.id===current).selected,false);
   await action('setReference',{refId:current,category:'主图',selected:true});
   await action('prompt',{index:1});
-  assert.deepEqual(sources.pop(),['品类库']);
+  assert.deepEqual(sources.pop(),['品类库','当前竞品']);
   assert.equal(reads.length,2);
   await action('setReferences',{choices:view.refs.filter(r=>r.archived).map(r=>({refId:r.id,category:r.category,selected:false}))});
   await action('prompt',{index:1});
@@ -128,8 +230,8 @@ test('逐图确认、改稿和归档可独立于文字流程，已确认的原�
     {...listing,id:'amazon-1',平台:'Amazon',ASIN:'B999999999',商品ID:'B999999999',链接:'https://www.amazon.com/dp/B999999999'}]}});
   const display = '产品展示', comparison = '产品对比';
   let version = 0;
-  let proposed = '机身外观', conflict = 0, verdict = 'pass';
-  const plans = [], reviews = [];
+  let proposed = '机身外观', conflict = 0;
+  const plans = [];
   const engine = {
     async classifyReferences({references}) {
       assert.deepEqual(references.map(ref=>ref.url),[cdn]);
@@ -139,11 +241,6 @@ test('逐图确认、改稿和归档可独立于文字流程，已确认的原�
       plans.push({category,index,priorSlots,prompt});
       assert.deepEqual(references.map(ref=>ref.url),[cdn]);
       return {topic:proposed,evidence:'机身实拍',conflictIndex:conflict,reason:conflict?'与第 2 张的比较维度重复':''};
-    },
-    async reviewImage({index,previewPath,topic,priorSlots}) {
-      reviews.push({index,topic,priorSlots});
-      assert.deepEqual(await readFile(previewPath),pixel);
-      return {verdict,conflictIndex:verdict==='pass'?0:2,reason:verdict==='pass'?'':'疑似与第 2 张重复'};
     },
     async derivePrompt({references,ownPhoto,ownPhotos,suggestion,previousPrompt}) {
       assert.deepEqual(references.map(ref=>ref.url),[cdn]);
@@ -161,14 +258,10 @@ test('逐图确认、改稿和归档可独立于文字流程，已确认的原�
       assert.equal(suggestion,'将机身移到左边');
       return {prompt:'白底，让机身靠左'};
     },
-    async generateImage({directory,prompt,referencePrompt,references}) {
+    async generateImage({directory,prompt,ownPhotos}) {
       workingDirs.add(directory);
       assert.match(prompt,/\p{Script=Han}/u);
-      if(!version) assert.ok(referencePrompt);
-      else {
-        assert.equal(references[0].source,'品类库');
-        assert.deepEqual(references[0].bytes,pixel);
-      }
+      assert.ok(ownPhotos.length);
       if (!version) {
         const active = await readProject(project.file,{readOnly:true});
         await commitProject(project.file,{expectedRevision:active.revision,project:{paused:true}});
@@ -264,18 +357,20 @@ test('逐图确认、改稿和归档可独立于文字流程，已确认的原�
   assert.equal(view.slots[1].prompt,'白底，让机身靠左');
   assert.equal(version,0);
   proposed = '临时改成另一个主题';
-  await action('generate',{index:2},422);
-  assert.equal(version,0);
+  const planCount = plans.length;
+  await action('generate',{index:2});
+  assert.equal(plans.length,planCount);
+  assert.equal(version,1);
   proposed = '机身配色';
   form.set('revision',view.revision);
   const replacement = await fetch(url+'/product-photo',{method:'POST',body:form});
   assert.equal(replacement.status,200);
   view = await replacement.json();
-  assert.match((await action('generate',{index:2},422)).error,/实拍.*更新/u);
-  assert.equal(version,0);
+  await action('generate',{index:2});
+  assert.equal(version,2);
   await action('prompt',{index:2});
   await action('generate',{index:2,prompt:view.slots[1].prompt});
-  assert.equal(view.slots[1].review.verdict,'pass');
+  assert.equal(view.slots[1].review,undefined);
   const detached = join(root,'detached.xlsx');
   await copyFile(project.file,detached);
   const beforeConfirmation = await readProject(detached,{readOnly:true});
@@ -326,29 +421,12 @@ test('逐图确认、改稿和归档可独立于文字流程，已确认的原�
   assert.ok(!view.slots[2].prompt && !view.slots[2].preview);
   await action('slotCategory',{index:3,category:comparison});
   await action('prompt',{index:3});
-  for (const result of ['uncertain','duplicate']) {
-    verdict = result;
-    await action('generate',{index:3,prompt:'比较机身尺寸'});
-    assert.equal(view.slots[2].review.verdict,result);
-    assert.ok(view.slots[2].preview);
-    assert.ok(reviews.at(-1).priorSlots.some(prior => prior.index===2));
-    await action('confirm',{index:3},'blocked');
-    await action('archiveSlot',{index:3,archived:true},'blocked');
-  }
-  verdict = 'pass';
   await action('generate',{index:3,prompt:'对比时采用同一尺度'});
-  // Slot 2 passed against the previous approved image. Editing slot 1 makes that verdict stale.
   proposed = '机身配色';
   await action('generate',{index:2,prompt:'展示机身配色'});
   await action('confirm',{index:2});
-  verdict = 'uncertain';
-  await action('confirm',{index:3},409);
-  view = await (await fetch(url)).json();
-  assert.equal(view.slots[2].confirmed,false);
-  assert.equal(view.slots[2].review.verdict,'uncertain');
-  assert.equal(view.slots[2].review.conflictIndex,2);
+  await action('confirm',{index:3});
   proposed = '机身尺寸';
-  verdict = 'pass';
   await action('generate',{index:3,prompt:'标出机身尺寸'});
   await action('confirm',{index:3});
   assert.equal(view.slots[2].confirmed,true);
@@ -489,11 +567,6 @@ test('老项目已确认图可读回，缺失的主题记录仍以历史提示�
       await writeFile(join(directory,'new-preview.png'),pixel);
       return 'new-preview.png';
     },
-    async reviewImage({priorSlots}) {
-      const previousImage = priorSlots.find(slot=>slot.index===3);
-      assert.deepEqual(await readFile(previousImage.imagePath),pixel);
-      return {verdict:'duplicate',conflictIndex:3,reason:'画面仍在比较底座固定方式'};
-    }
   };
   const server = createWorkbenchApp({root,imageEngine:engine,cases:async()=>({cases:[]})}).listen(0,'127.0.0.1');
   await new Promise(resolve=>server.once('listening',resolve));
@@ -526,7 +599,7 @@ test('老项目已确认图可读回，缺失的主题记录仍以历史提示�
   assert.equal((await action('prompt',{index:2,category,prompt:'比较底座尺寸'})).status,200);
   const preview = await action('generate',{index:2,prompt:view.slots[1].prompt});
   assert.equal(preview.status,200,JSON.stringify(preview.body));
-  assert.equal(view.slots[1].review.verdict,'duplicate');
+  assert.equal(view.slots[1].review,undefined);
   assert.equal(renders,1);
   assert.equal((await readProject(book.file,{readOnly:true})).imageStudio.slots[0].confirmedFile,name);
 });

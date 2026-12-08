@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { antigravityArtifact } from '../skills/image-generation/antigravity.js';
+import { createImageRunner } from '../skills/image-generation/providers.js';
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(),'wb-agy-receipt-'));
@@ -69,4 +70,24 @@ test('missing child logs preserve trusted parent errors without inferring quota 
   delete f.run.steps[0].tool_info;
   f.run.failure = Object.assign(Error('需要登录'),{code:'AGY_AUTH'});
   await assert.rejects(f.get(), {code:'AGY_AUTH'});
+});
+
+test('native image capacity 503 retries the same render and stops after two retries', async t => {
+  const f = await fixture(t);
+  const failure = {type:'GENERIC',step_index:5,status:'ERROR',content:'image failed to generate: transport error (Unavailable, HTTP 503): No capacity available for model gemini-3.1-flash-image on the server: UNAVAILABLE (code 503)'};
+  const request = {prompt:'当前图位的提示词',images:['product.png']};
+  for (const recover of [true,false]) {
+    let attempts = 0;
+    const delays = [];
+    const run = createImageRunner({async render(input) {
+      assert.equal(input,request);
+      attempts++;
+      await f.writeReceipt(recover && attempts === 2 ? f.receipt : failure);
+      return f.get();
+    }}, {render:() => assert.fail('服务器无容量时只重试 Antigravity')}, async ms => { delays.push(ms); });
+    if (recover) assert.deepEqual(await run('render',request), {file:f.file,directory:f.parent});
+    else await assert.rejects(run('render',request), /503.*稍后/u);
+    assert.deepEqual(delays,recover ? [5000] : [5000,15000]);
+    assert.equal(attempts,recover ? 2 : 3);
+  }
 });

@@ -71,7 +71,7 @@ description: 美客多工作台第二步做 VOC 场景研究时，结合竞品�
 
 ## Step 5　保存本批结果，核对 Excel 与平台覆盖
 
-正常入口是工作台第二步。[采集脚本](scripts/collect.js)的 `collectSocialScenes(book, options)` 返回 `{scenes, coverage}`，由[工作流](../workflow/SKILL.md)连同当前 `batch` 保存到 `project.socialSceneResearch`。底层可用 `platforms` 指定平台。自动拟词与摘句走工作台共用模型入口；中文场景沿用项目的[简明表达规则](../eli5/SKILL.md)。
+正常入口是工作台第二步。[采集脚本](scripts/collect.js)的 `collectSocialScenes(book, options)` 返回 `{scenes, coverage}`，由[工作流](../wo-mercado-workbench/SKILL.md#项目执行与续跑)连同当前 `batch` 保存到 `project.socialSceneResearch`。底层可用 `platforms` 指定平台。自动拟词与摘句走工作台共用模型入口；中文场景沿用项目的[简明表达规则](../eli5/SKILL.md)。
 
 打开「竞品选取」后面的「场景」表，按「来源类型」筛选。本批社媒与竞品合并去重后分别最多展示 15 条，合计最多 30 条。一行对应一条场景，来源链接填写实际打开过的完整 URL。
 

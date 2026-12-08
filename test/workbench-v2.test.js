@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execute } from '../skills/workflow/run.js';
+import { execute } from '../skills/wo-mercado-workbench/run.js';
 import { createWorkbenchApp } from '../lib/workbench-app.js';
 import { runWorkbookPython, trashProject } from '../lib/project-workbook.js';
 
@@ -217,8 +217,8 @@ test('新版工作流保留失败来源并在补资料、标题、五点处等�
           productId: 'MLB999888', title: 'Secador', section: 'Descrição', excerpt: 'Secagem prática para o dia a dia.'
         }]);
         assert.ok(!JSON.stringify(material.referenceSections).includes('Título do concorrente'));
-        if (!prompt.includes('请修正以下问题')) return { text: 'Secador de cabelo.', zh: '吹风机。' };
-        assert.match(prompt, /至少 200 词，当前 3 词/);
+        if (!prompt.includes('请修正以下问题')) return { text: '<b>Secador de cabelo.</b>', zh: '吹风机。' };
+        assert.match(prompt, /纯文本/);
         return { ...exampleDescription, used: ['mercadolibre:MLB12345678/P1'] };
       }
       throw Error('未预期的提示 ' + prompt.slice(0, 40));

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runCaseWorkflow } from '../skills/workflow/case-actions.js';
+import { runCaseWorkflow } from '../skills/wo-mercado-workbench/case-actions.js';
 import { archiveCompetitor, competitorReferences } from '../lib/competitor-archive.js';
 
 test('只入库点击的已保存商品，并在重复提交时补齐项目引用', async () => {

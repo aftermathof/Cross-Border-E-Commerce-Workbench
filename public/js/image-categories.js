@@ -24,12 +24,12 @@ export const isLibraryReference = ref => Boolean(ref.archive || ref.archived || 
 
 export function preferredReferences(refs,category) {
   const selected = refs.filter(ref => ref.category === category && ref.selected !== false);
-  const library = selected.filter(isLibraryReference);
+  selected.sort((a,b) => Number(isLibraryReference(b)) - Number(isLibraryReference(a)));
   const seen = new Set();
-  return (library.length ? library : selected).filter(ref => {
-    const key = ref.archive?.sha256 || ref.archiveDigest || ref.url || ref.id;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
+  return selected.filter(ref => {
+    const keys = [ref.id,ref.url,ref.archive?.sha256 || ref.archiveDigest].filter(Boolean);
+    const duplicate = keys.some(key => seen.has(key));
+    for (const key of keys) seen.add(key);
+    return !duplicate;
   });
 }

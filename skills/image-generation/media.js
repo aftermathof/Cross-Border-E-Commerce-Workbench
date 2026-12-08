@@ -160,11 +160,6 @@ export async function productAttachments({ownPhotos, ownPhoto, directory}, temp)
   return images;
 }
 
-export async function shelfThumbnail(attachmentPath,temp) {
-  const file = join(temp,'shelf-thumbnail.png');
-  await writeFile(file,await raster(await readFile(attachmentPath),'shelf-thumbnail'),{flag:'wx'});
-  return file;
-}
 
 export async function readGeneratedPng({file, directory}) {
   const {data, metadata} = await localRaster(file, directory);

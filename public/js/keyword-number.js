@@ -1,5 +1,22 @@
 import { normalizeMarketingKeyword } from './keyword-marketing.js';
 
+import { keywordHasIdentifier } from './listing-identifiers.js';
+
+export function canUseInListing(row) {
+  return !keywordHasIdentifier(row) && !['待核实','不适用'].includes(normalizeMarketingKeyword(row).fit);
+}
+
+export function verifiedTitleKeywordFacts(rows) {
+  return rows.filter(row => row.active !== false && !row.superseded && row.userVerification &&
+    row.userVerification.term === row.term && row.userVerification.zh === row.zh && canUseInListing(reviewedKeyword(row)))
+    .map(row => ({id:row.id, field:'用户核实的关键词', value:row.zh, source:'关键词勾选确认'}));
+}
+
+export function confirmedKeywordFacts(book) {
+  if (book.stages?.keywords?.status !== 'confirmed') return [];
+  return verifiedTitleKeywordFacts((book.sheets.关键词 || []).filter(row => row.batch === book.project.batch));
+}
+
 // A verification belongs to the precise bilingual claim the user saw.
 export function reviewedKeyword(row) {
   const checked = row.userVerification;

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { analyzeWithAntigravity, generateWithAntigravity } from './antigravity.js';
 import { generatedFile, runCodex } from './codex.js';
 
@@ -10,13 +11,20 @@ const fallback = {
 };
 
 // One user action may analyze several reference batches before rendering its image.
-export function createImageRunner(antigravity = primary, codex = fallback) {
+export function createImageRunner(antigravity = primary, codex = fallback, wait = delay) {
   let quotaExhausted = false;
   return async function run(operation, request) {
-    if (!quotaExhausted) {
+    const retryDelays = [5000, 15000];
+    for (let attempt = 0; !quotaExhausted; attempt++) {
       try {
         return await antigravity[operation](request);
       } catch (error) {
+        if (operation === 'render' && error.capacityUnavailable) {
+          if (attempt === retryDelays.length)
+            throw Object.assign(new Error('Antigravity 生图模型仍无可用容量（503），已自动重试两次。请稍后再次点击生成。', {cause:error}), {status:503, code:error.code});
+          await wait(retryDelays[attempt]);
+          continue;
+        }
         if (error.code !== 'AGY_QUOTA') throw error;
         quotaExhausted = true;
       }

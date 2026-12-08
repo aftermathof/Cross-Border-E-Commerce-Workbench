@@ -17,12 +17,10 @@ def run(mode):
         picture.load()
         if mode == "probe":
             print(json.dumps({"format": picture.format, "width": picture.width, "height": picture.height}))
-        elif mode in ("png", "archive-png", "shelf-thumbnail"):
+        elif mode in ("png", "archive-png"):
             oriented = ImageOps.exif_transpose(picture)
             if mode == "png":
                 oriented.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
-            elif mode == "shelf-thumbnail":
-                oriented.thumbnail((160, 160), Image.Resampling.LANCZOS)
             alpha = "A" in oriented.getbands() or "transparency" in oriented.info
             oriented.convert("RGBA" if alpha else "RGB").save(sys.stdout.buffer, format="PNG")
         else:

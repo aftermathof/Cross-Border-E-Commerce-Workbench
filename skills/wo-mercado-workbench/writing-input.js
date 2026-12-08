@@ -26,7 +26,10 @@ export function sceneComparisons(rows, preferredIds = []) {
 const copy = row => row ? {text:row.text,zh:row.zh} : row;
 
 export async function writingInput(material, userSpecifications, ask) {
-  const facts = await factExcerpts(material.facts, material.product.name, ask);
+  const subject = material.points
+    ? material.product.name + ' · 商品详情，保留本品品牌和完整型号、随附配件及数量、用途、规格以及说明书中操作注意事项和安全警示的原文'
+    : material.product.name;
+  const facts = await factExcerpts(material.facts, subject, ask);
   const excerptBudget = Math.max(120, Math.floor(6000 / Math.max(1, material.referenceSections.length)));
   return {
     ...material,

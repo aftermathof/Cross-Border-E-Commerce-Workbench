@@ -476,8 +476,8 @@ def save(path, wb, state, expected_hash, changed, studio_image_data=None):
     return atomic_save(path,expected_hash,write)
 
 
-def save_reference_choices(path, raw, state, old_hash):
-    # Selection changes live solely in the signed snapshot. Preserve the original
+def save_snapshot_only(path, raw, state, old_hash):
+    # These changes live solely in the signed snapshot. Preserve the original
     # worksheet and drawing parts, including edits and images added in Excel.
     main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     values = snapshot_values(state)
@@ -545,7 +545,8 @@ def atomic_save(path, expected_hash, write):
 
 def public(path, state, dirty=False):
     return {"file":str(path), "id":state["id"], "projectUid":state.get("projectUid"), "revision":state["revision"], "project":state["project"], "sheets":state["sheets"], "libraryStatuses":state.get("libraryStatuses",{}),
-            "stages":state["stages"], "imageStudio":state.get("imageStudio", {}), "pendingChanges":state["pendingChanges"], "externalDirty":dirty}
+            "stages":state["stages"], "imageStudio":state.get("imageStudio", {}), "referenceAnalyses":state.get("referenceAnalyses", {}),
+            "pendingChanges":state["pendingChanges"], "externalDirty":dirty}
 
 
 def history(state, source, changes, feedback=None, assistant_feedback=None):
@@ -1031,6 +1032,20 @@ def run(action, req):
         wb = load_workbook(stream)
         try:
             state = persisted_state(wb)
+            if action == "saveReferenceAnalyses":
+                if req.get("projectKey") != (state.get("projectUid") or state["id"]):
+                    raise Problem("REVISION_CONFLICT", "原项目已更换。")
+                entries = req.get("entries")
+                if not isinstance(entries,dict) or not entries or not all(
+                    re.fullmatch(r"[a-f0-9]{32}", key) and isinstance(row,dict) and
+                    all(isinstance(row.get(field),str) and row[field].strip() for field in ("imageVersion","evidence"))
+                    for key,row in entries.items()):
+                    invalid("参考图分析缺少原图标识或观察记录。")
+                cache = state.setdefault("referenceAnalyses", {})
+                if any(cache.get(key) != value for key,value in entries.items()):
+                    cache.update(entries)
+                    save_snapshot_only(path, raw, state, old_hash)
+                return {"saved":len(entries)}
             if action == "readStudioImage":
                 data = studio_bytes(wb, state, path, req["confirmedFile"])
                 if data is None:
@@ -1105,7 +1120,7 @@ def run(action, req):
                     and {k:v for k,v in previous_studio.items() if k!="referenceChoices"} ==
                         {k:v for k,v in state["imageStudio"].items() if k!="referenceChoices"})
                 if choices_only:
-                    save_reference_choices(path,raw,state,old_hash)
+                    save_snapshot_only(path,raw,state,old_hash)
                 elif changed:
                     save(path,wb,state,old_hash,changed,req.get("studioImageData"))
             elif action=="confirm":

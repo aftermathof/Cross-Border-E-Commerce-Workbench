@@ -7,6 +7,19 @@ export function sellingCopyText(value) {
   return text.replace(/^本品(?:的\s*|\s*[：:]\s*|\s+|(?=[\p{Script=Han}])(?![牌类种名质相系]))(?=\S)/u,'') || text;
 }
 // Applied to buyer-facing copy only. Evidence quotes keep their original punctuation.
+// Internal evidence notes do not belong in any published language. Keep this
+// separate from bullet-only formatting and ordinary installation instructions.
+const evidenceNotes = [
+  /(?:有待|尚待|仍待|还需|仍需|有必要|需|须)(?:进一步|另行|再次)?(?:核实|核对)|(?:有待|尚待|需进一步)(?:进一步)?确认|未(?:提供|注明|附带)(?:光照|测试|测量|续航|容量|误差)|待(?:核实|核验|补证据)|(?:资料|参数表|厂家|数值|规格).{0,16}(?:未(?:提供|注明|披露|附带|说明)|没有(?:提供|说明))/u,
+  /\b(?:ainda (?:precisa|é necessário)|precisam? ser|devem? ser|falta|es necesario|queda por|pendiente de)\s+(?:de\s+)?(?:confirm\w*|verific\w*|confer\w*|comprob\w*)\b/iu,
+  /\b(?:fabricante|ficha(?: técnica)?|manual|documentação|documentación|especificaç[õã]o|especificaciones)\s+(?:não|no)\s+(?:inform\w*|especific\w*|indic\w*|detalh\w*|detall\w*)\b/iu,
+  /\b(?:sem especificação|sin especificación|sem informaç(?:ão|ões)|sin información)\s+(?:sobre|de)\s+(?:(?:as?|las?|la)\s+)?(?:ilumina[çc][aã]o|iluminación|dist[aâ]ncia de (?:teste|prueba)|condiç[õo]es de teste|condiciones de prueba)\b/iu,
+  /\b(?:pendente de confirmação|pendiente de confirmación|a confirmar|por confirmar)\b/iu
+];
+export function containsEvidenceNote(value) {
+  return evidenceNotes.some(pattern => pattern.test(String(value ?? '').normalize('NFKC')));
+}
+
 const sellingAsides = [
   /[()]|待(?:核实|核验|确认|补证据)|(?:需|须|请|下单前|购前).{0,8}(?:核实|核对|确认规格)|未(?:明确|注明|说明|证实|披露)|(?:资料|规格|参数表).{0,6}未提供/u,
   /买错|误购|选错型号|误解.{0,8}(?:型号|颜色)|避免.{0,12}(?:误选型号|误买|混淆型号)/u,
@@ -17,7 +30,7 @@ const sellingAsides = [
 ];
 export function containsSellingAside(value) {
   const copy = String(value ?? '').normalize('NFKC');
-  return sellingAsides.some(pattern => pattern.test(copy));
+  return containsEvidenceNote(copy) || sellingAsides.some(pattern => pattern.test(copy));
 }
 
 const usableFact = f => f && f.confirmed !== false && !f.superseded && String(f.value ?? '').trim() &&

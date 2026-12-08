@@ -131,6 +131,7 @@ test('a render quota fallback receives the edited prompt and own photo and saves
     }, {
       async render(request) {
         assert.equal(request, original);
+        assert.match(request.prompt.split('\n').at(-1), /第 1 张主图.*角落.*本品 Logo/u);
         assert.match(request.prompt, /改用俯视构图/u);
         assert.match(request.prompt, /橙色标线/u);
         assert.match(request.prompt, /包装清单/u);
@@ -145,5 +146,15 @@ test('a render quota fallback receives the edited prompt and own photo and saves
       styleSlots:[{index:4,category:'产品对比',prompt:'用橙色标线表示安装位置'}]}, run);
     assert.match(name,/^image-1-[\w-]+\.png$/u);
     assert.deepEqual(await readFile(join(directory,name)), await readFile(ownPhoto));
+
+    // Reuse the same upload and a saved cover prompt when rendering a later slot.
+    await generateImage({index:2, category:'产品展示', project:{name:'测试商品',market:'BR'},
+      ownPhotos:[ownPhoto,join(directory,'side.png')], directory, prompt:'沿用首图右上角的 Logo',
+      referencePrompt:'首图右上角有 Logo',topic:'接口',evidence:'侧面接口'}, async (operation, request) => {
+      assert.equal(operation,'render');
+      assert.equal(request.images.length,2);
+      assert.match(request.prompt.split('\n').at(-1), /当前为副图：禁止新增 Logo/u);
+      return {file:ownPhoto, directory};
+    });
   } finally { await rm(directory, {recursive:true,force:true}); }
 });

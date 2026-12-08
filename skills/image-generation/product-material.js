@@ -1,8 +1,8 @@
-import { listingFacts, userSpecifications } from '../../lib/listing-specifications.js';
-import { selectedSellingCandidates } from '../selling-point-candidates/scripts/extract.js';
+import { userSpecifications } from '../../lib/listing-specifications.js';
+import { selectedSellingCandidates, sellingProductFacts } from '../selling-point-candidates/scripts/extract.js';
 
 export function imageProductMaterial(book) {
-  const rows = listingFacts(book).filter(row => !row.superseded);
+  const rows = sellingProductFacts(book).filter(row => !row.superseded);
   const candidates = (book.sheets.卖点提取 || []).filter(row =>
     row.batch === book.project.batch && !row.superseded);
   return {
