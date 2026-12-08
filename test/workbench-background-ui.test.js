@@ -19,7 +19,7 @@ test('删除立即隐藏，可切换和刷新，失败时恢复项目，成功�
   const refreshed = Promise.withResolvers();
   let refreshes = 0;
   let attempts = 0;
-  const server = createWorkbenchApp({ root, run: async (request, controls) => {
+  const server = createWorkbenchApp({ root, cases:async () => ({cases:[]}), run: async (request, controls) => {
     if (request.action === 'refresh') {
       refreshes++;
       await refreshed.promise;
@@ -38,7 +38,8 @@ test('删除立即隐藏，可切换和刷新，失败时恢复项目，成功�
   await new Promise(resolve => server.once('listening', resolve));
   const browser = await launchEgoTestBrowser();
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   const base = 'http://127.0.0.1:' + server.address().port;
   await page.goto(base + '/#history');
   const link = page.getByRole('link', {name: new RegExp(project.id)});
@@ -64,7 +65,7 @@ test('删除立即隐藏，可切换和刷新，失败时恢复项目，成功�
   for (const dismiss of [() => cancel.click(), () => page.keyboard.press('Escape'), () => page.mouse.click(1,1)]) {
     await trash.click();
     await prompt.getByText(project.id, {exact:true}).waitFor();
-    assert.match(await prompt.innerText(), /Excel 和项目文件移入回收站/);
+    assert.match(await prompt.innerText(), /含有生图工作表的项目 Excel 移入回收站/);
     assert.equal(await cancel.evaluate(el => el === document.activeElement), true);
     await dismiss();
     await prompt.waitFor({state:'hidden'});
@@ -72,6 +73,12 @@ test('删除立即隐藏，可切换和刷新，失败时恢复项目，成功�
     assert.equal(deleteRequests, 0);
   }
   // Hold the submission itself to verify the UI also responds before the server accepts it.
+  const studio = await context.newPage();
+  await studio.goto(base + '/#images');
+  const studioProject = studio.getByRole('link', {name:new RegExp(project.id)});
+  await studioProject.waitFor();
+  const draftKey = 'workbench.image-draft.' + encodeURIComponent(project.id) + '/1';
+  await studio.evaluate(key => localStorage.setItem(key, JSON.stringify({prompt:'测试草稿'})), draftKey);
   const release = Promise.withResolvers();
   await page.route('**/api/v2/projects/*', async route => {
     if (route.request().method() === 'DELETE') await release.promise;
@@ -81,11 +88,14 @@ test('删除立即隐藏，可切换和刷新，失败时恢复项目，成功�
   await confirm.click();
   await page.getByRole('heading', {name:'暂无历史项目'}).waitFor();
   assert.equal(await trash.count(), 0);
+  await page.locator('#nav-images').click();
+  await page.getByRole('heading', {name:'暂无项目', exact:true}).waitFor({timeout:3500});
   await page.locator('#nav-new').click();
   const draft = page.getByLabel('产品资料（选填）', {exact:true});
   await draft.fill('保留我正在填写的产品');
   release.resolve();
   await started.promise;
+  await studio.getByRole('heading', {name:'暂无项目',exact:true}).waitFor();
   await page.waitForFunction(() => Object.keys(sessionStorage).some(k => k.startsWith('workbench.trash.')));
   await page.goto(base + '/#history');
   await page.reload();
@@ -96,6 +106,11 @@ test('删除立即隐藏，可切换和刷新，失败时恢复项目，成功�
   await page.getByRole('alert').getByText(/请保存并关闭 Excel/).waitFor();
   assert.equal(await draft.inputValue(), '保留我正在填写的产品');
   await page.locator('#nav-history').click();
+  await studioProject.waitFor();
+  assert.ok(await studio.evaluate(key => localStorage.getItem(key), draftKey));
+  const editor = await context.newPage();
+  await editor.goto(base + '/#images/' + encodeURIComponent(project.id));
+  await editor.getByRole('button', {name:'第 1 张',exact:true}).waitFor();
   const accepted = page.waitForResponse(r => r.request().method() === 'DELETE');
   await trash.click();
   await confirm.click();
@@ -111,5 +126,10 @@ test('删除立即隐藏，可切换和刷新，失败时恢复项目，成功�
   assert.equal(result.state, 'done', result.error || '回收项目超时');
   assert.equal(result.value.deleted, project.id);
   await assert.rejects(access(project.file), { code: 'ENOENT' });
+  await assert.rejects(access(join(root, '生图', project.id)), { code: 'ENOENT' });
+  await studio.getByRole('heading', {name:'暂无项目',exact:true}).waitFor();
+  await editor.waitForURL(base + '/#images');
+  await editor.getByRole('heading', {name:'暂无项目',exact:true}).waitFor();
+  assert.equal(await editor.evaluate(key => localStorage.getItem(key), draftKey), null);
   assert.equal(attempts, 2);
 });

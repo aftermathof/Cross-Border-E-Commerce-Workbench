@@ -4,11 +4,13 @@ import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { currentOffer, priceBand } from '../../lib/workbench-prices.js';
 import { knownProduct, mercadoOfferUrl, productIdentity } from '../../lib/library-research.js';
-import { navigate, onVerification } from '../../lib/browser.js';
+import { navigate } from '../../lib/browser.js';
 import { sites } from '../../lib/mercado-page.js';
 import { fileURLToPath } from 'node:url';
 import { runWorkbookPython } from '../../lib/project-workbook.js';
 import { atomicJson } from './vendor/bluewhale-offline/local-store.mjs';
+import { readMercadoImages } from '../product-highlights/mercado-gallery.js';
+import { uniqueGalleryImages } from '../../public/js/gallery-images.js';
 
 const pause = ms => new Promise(done=>setTimeout(done,ms));
 const digest = data => createHash('sha256').update(data).digest('hex');
@@ -52,7 +54,8 @@ export function readCandidate(raw, scope) {
   const itemId = scope.site + id[2];
   const total = amount(field(raw,['总销量','累计销量','历史总销量','总销售量','累计销售量','Total sales']));
   const reviews = amount(field(raw,['评论数','评价数','评论数量','评价数量','Reviews']));
-  const price = amount(field(raw,['售价','价格','商品售价','商品价格','价格（本币）','售价（本币）','本地售价','Price',
+  const priceField=field(raw,['价格']);
+  const price = amount(String(priceField ?? '').trim() ? priceField : field(raw,['折后价','售价','商品售价','商品价格','价格（本币）','售价（本币）','本地售价','Price',
     '售价('+scope.currency+')','价格('+scope.currency+')','售价（当地货币）']),true);
   const currency = field(raw,['币种','货币','Currency','货币单位']);
   if (currency && compact(currency) !== compact(scope.currency)) throw new Error(itemId+' 的导出币种与项目不同。');
@@ -303,12 +306,11 @@ export async function verifyBluePrice(detail,offer,market,scope) {
   if (!price)
     return {...evidence,状态:'待核实',原因:'官网未显示可读取的本币现价'};
   const inBand=price.value>=scope.minPrice && price.value<=scope.maxPrice;
-  const imageUrl=await detail.evaluate(()=>{
-    const img=document.querySelector('.ui-pdp-gallery__figure img, img.ui-pdp-image');
-    return img?.getAttribute('data-zoom') || img?.currentSrc || img?.getAttribute('data-src') || '';
-  });
-  if (/^https?:\/\//iu.test(imageUrl)) evidence.imageUrl=imageUrl;
-  return {...evidence,折后价:price.value,价格依据:price.raw,所选规格:price.selectedVariants,报价ID:price.offerIds.length===1 ? price.offerIds[0] : '',状态:inBand?'入带':'排除'};
+  const gallery=await detail.evaluate(readMercadoImages);
+  const [imageUrl]=uniqueGalleryImages(gallery.images,gallery.excluded);
+  if (imageUrl) evidence.imageUrl=imageUrl;
+  if (gallery.excluded.length) evidence.视频封面=gallery.excluded;
+  return {...evidence,价格:price.value,价格依据:price.raw,所选规格:price.selectedVariants,报价ID:price.offerIds.length===1 ? price.offerIds[0] : '',状态:inBand?'入带':'排除'};
 }
 
 const preparedLists = new WeakMap();
@@ -319,7 +321,7 @@ export async function collectBlueWhalePage(first, project, cursor, pages) {
   const pageNo=cursor?.page || 1, offset=cursor?.offset || 0;
   if(cursor && (cursor.signature!==signature || !Number.isSafeInteger(pageNo) || pageNo<1 || !Number.isSafeInteger(offset) || offset<0))
     throw new Error('蓝鲸续跑条件与当前项目不一致。');
-  const page=await pages.get(first,'bluewhale');
+  const page=await pages.getEgo(first,'bluewhale');
   const tmp=await mkdtemp(join(tmpdir(),'workbench-bluewhale-'));
   let detail;
   try{
@@ -359,10 +361,7 @@ export async function collectBlueWhalePage(first, project, cursor, pages) {
         decisions.push({商品ID:offer.id,商品身份:key,状态:'库内已记录',原因:'跳过官网核价和原生导出'});
         continue;
       }
-      if(!detail) {
-        detail=await pages.get(first,'mercado');
-        onVerification(detail,async state=>{if(state==='waiting_login'){await pages.leaveOpen('mercado');throw new Error('请在 Ego Lite 的官网页完成验证后重试。');}});
-      }
+      if(!detail) detail=await pages.getMercado(project.market);
       const evidence=await verifyBluePrice(detail,offer,project.market,scope);
       decisions.push(evidence);
       if(evidence.状态==='入带') matches.set(offer.id,evidence);

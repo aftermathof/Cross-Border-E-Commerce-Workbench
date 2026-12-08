@@ -15,12 +15,12 @@ function knownParameter({field='',value=''}) {
   return /\d\s*(?:[kKmM]?[wWvV]|[kK]?[hH][zZ]|[mM]?[aA][hH]|[mM]?[lL]|瓦|伏|升|档|挡|档位)(?![a-z])/u.test(value);
 }
 
-export function evaluate(raw, material = {}) {
+export function evaluate(raw, material = {}, {fromConfirmedKeywords = false} = {}) {
   const count = countChars(oneLine(raw?.text));
   if (count < 195 || count > 200)
     throw Error('标题实测 ' + count + ' 个字符，需要 195–200；请按差额调整有依据的搜索词组并同步中文。');
   const knownPhrases = Array.isArray(raw.roles) && raw.roles.length ? raw.roles : material.keywords || [];
-  const result = validateTitle({ ...raw, roles: knownPhrases }, material.product?.category, material.facts, material.market);
+  const result = validateTitle({ ...raw, roles: knownPhrases }, material.product?.category, material.facts, material.market, material.identifiers);
   if (!result.roles.length) throw Error('请填写标题中的连续原文词组和对应的中文释义。');
   if (material.product || raw.coverage) {
     // Only newly generated drafts need this check. Existing Excel edits still use validateTitle.
@@ -30,8 +30,6 @@ export function evaluate(raw, material = {}) {
     const facts=(material.facts || []).filter(present);
     if (facts.some(knownParameter) || available.some(k=>k.layer==='属性' || k.intent==='规格属性'))
       required.push('parameter');
-    if (available.some(k=>k.layer==='场景' || [k.intent,k.intentSecondary].includes('用途场景')) ||
-      facts.some(f=>/场景|适用环境|使用地点|ambiente de uso|escenario de uso/iu.test(f.field))) required.push('scene');
     for (const field of ['product','parameter','need','scene']) {
       const phrase=oneLine(coverage[field]);
       if ((required.includes(field) && !phrase) || (phrase && !result.text.toLocaleLowerCase().includes(phrase.toLocaleLowerCase()))) {
@@ -41,10 +39,15 @@ export function evaluate(raw, material = {}) {
   }
   const position = (term) => result.text.toLocaleLowerCase().indexOf(term.toLocaleLowerCase());
   result.roles.sort((a, b) => position(a.term) - position(b.term));
-  if (material.facts) {
+  if (material.facts && !fromConfirmedKeywords) {
     const evidence = { ...material, preserveUnits:true, checkTranslation:true };
     verifySpecifications(result, evidence);
-    for (const role of result.roles) verifySpecifications({text:role.term,zh:role.zh}, evidence);
+    for (const role of result.roles) {
+      const verified = material.keywords?.some(row=>row.active !== false && canUseInListing(row) &&
+        row.term === role.term && row.zh === role.zh &&
+        row.userVerification?.term === role.term && row.userVerification.zh === role.zh);
+      if (!verified) verifySpecifications({text:role.term,zh:role.zh}, evidence);
+    }
   }
   return result;
 }

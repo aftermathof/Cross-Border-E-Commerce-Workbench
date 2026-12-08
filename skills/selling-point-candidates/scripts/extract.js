@@ -1,8 +1,12 @@
-import { sellingCandidateChecked } from '../../../public/js/selling-selection.js';
+import { containsSellingAside, sellingCandidateChecked, sellingCopyText, sellingOptions, sellingConfirmationFacts, historicalSellingClaim } from '../../../public/js/selling-selection.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { listingFacts, userSpecifications, verifySpecifications } from '../../../lib/listing-specifications.js';
 import { canUseInListing } from '../../keyword-research/scripts/terms.js';
+import { isPriceDimension } from '../../../public/js/price-fields.js';
+import { usableReviewThemes, usableComparisons } from '../../review-analysis/scripts/passages.js';
+import { packBySize, evidenceExcerpts, scooterWheelDimension } from '../../competitor-analysis/scripts/evidence-packets.js';
+export { sellingConfirmationFacts };
 
 const text = (value) => (typeof value === 'string' ? value.trim() : '');
 const key = (value) =>
@@ -34,7 +38,7 @@ const bool = (value) => value === true || ['是', '入选', 'true', '1'].include
 const scopeRows = (book, name) =>
   (book.sheets[name] || []).filter((r) => r.batch === book.project.batch && !r.superseded);
 const factIsKnown = (row) =>
-  row.confirmed !== false &&
+  !row.superseded && row.confirmed !== false &&
   String(row.value ?? '').trim() &&
   !/^(?:不详|未知|不清楚|待核实|未确认|未提供|不适用)$/u.test(String(row.value).trim());
 const completeMapping = row => ['痛点','痒点'].includes(row.needType) &&
@@ -62,7 +66,7 @@ function splitProductInputs(rows) {
 
 function verifiedSellingCandidate(row) {
   return row.status === '可写' && row.factIds?.length && completeMapping(row) &&
-    row.verifiedDigest === proofDigest(row) && text(row.benefit);
+    row.verifiedDigest === proofDigest(row);
 }
 
 export function competitorBulletExamples(rows) {
@@ -75,89 +79,85 @@ export function competitorBulletExamples(rows) {
   });
 }
 
-// The affirmative answer is limited to the exact question the user selected.
-function questionFor(row) {
-  return row.questionForPoint === row.point && row.confirmationQuestion ? row.confirmationQuestion : row.point;
-}
-
-function confirmationClaim(row) {
-  const match = /^([^？?。！!；;\n]*?)(是否|能否|可否)([^？?。！!；;\n]+)[？?]$/u.exec(text(questionFor(row)));
-  if (!match || /如何|怎样|怎么|多少|哪些|什么|多久|多远|多长|是否|能否|可否|待核实|以及|并且/u.test(match[1]+match[3])) return '';
-  return (match[1] || '本品') + (match[2] === '是否' ? '' : '可') + match[3];
-}
-
-export function sellingConfirmationFacts(rows) {
-  return rows.filter(row => !row.retired && bool(row.active) && row.userSelected &&
-    row.confirmedQuestion === questionFor(row) && confirmationClaim(row)).map(row => ({
-      id:row.id, field:'用户勾选确认的卖点', value:confirmationClaim(row), confirmed:true, source:'第四步用户确认'
-    }));
-}
-
-async function formatPendingQuestions(rows, ask) {
-  const pending = rows.filter(row => row.status === '待核实' && !row.manual && !row.retired && !confirmationClaim(row));
-  if (!pending.length) return;
-  let remaining = pending;
-  for (let attempt=0; remaining.length && attempt<2; attempt++) {
-    const prompt = [
-      '把以下待核实候选改写为用户能直接答是或否的单项能力、附件或资料问题。返回 {"questions":[{"number":1,"point":"本品是否……？"}]}。',
-      '每项只问一件可观察的事。不问多少、哪些、如何，不补造数值或条件。只缺精确指标时可问说明书是否载明测试条件。按 number 对应，句末加问号。',
-      JSON.stringify(remaining.map(({themeKey,point},i)=>({number:i+1,themeKey,point})))
-    ].join('\n');
-    const {questions} = await ask(prompt,'正在整理卖点的是非确认问题');
-    remaining = remaining.filter((row,i)=>{
-      const answers = Array.isArray(questions) ? questions.filter(q=>q?.number===i+1) : [];
-      if (answers.length !== 1 || !confirmationClaim(answers[0])) return true;
-      if (modified(row).includes('point')) {
-        row.questionForPoint = row.point;
-        row.confirmationQuestion = text(answers[0].point);
-      } else {
-        row.point = text(answers[0].point);
-        if (row.baseline) row.baseline = {...row.baseline,point:row.point};
-      }
-      return false;
-    });
+async function auditSellingEvidence(rows,byFact,ask) {
+  const accepted=[];
+  for (const packet of packBySize(rows,r=>r.proof.length+r.point.length+r.feature.length,3600,8)) {
+    const claims=packet.map((row,i)=>({number:i+1,point:row.point,feature:row.feature,benefit:row.benefit,scenario:row.scenario,
+      proof:row.factQuotes.map(q=>({field:byFact.get(q.factId).field,question:byFact.get(q.factId).supplierQuestion,quote:q.quote}))}));
+    const verdict=await ask('核验候选卖点与本品原文。只根据每项给出的本品引文及对应的供应商问题，逐项检查功能、使用条件和收益。语义等价或可直接得出的操作收益可通过；凭空增加的功能、比较、承诺、性能或不符工况的说法应剔除。同时检查该项是否提供确定功能、能直接完成的操作或对使用有价值的参数。仅描述壳色、解释型号、帮助核实规格或避免买错的条目不通过。锁定等真实功能带来的使用收益可通过。返回 {"supported":[通过项的整数序号]}，无可用项返回空数组。\n'+JSON.stringify(claims),'正在核验候选卖点的本品依据');
+    if (!Array.isArray(verdict?.supported) || verdict.supported.some(n=>!Number.isInteger(n) || n<1 || n>packet.length))
+      throw Error('卖点核验未返回有效的条目编号，请重试。');
+    accepted.push(...packet.filter((_,i)=>verdict.supported.includes(i+1)));
   }
-  if (remaining.length) throw Error('候选卖点需要一个明确的是非问题：'+remaining.map(row=>row.themeKey).join('、'));
+  return accepted;
 }
 
-export async function reviseSellingQuestions(prior, ask) {
-  const rows = structuredClone(prior.filter(row=>!row.retired));
-  await formatPendingQuestions(rows, ask);
-  for (const row of rows) {
-    if (row.status === '待核实') {
-      row.active = row.userSelected === true && bool(row.active) && row.confirmedQuestion === questionFor(row);
-      row.userSelected = row.active;
-    } else row.active = sellingCandidateChecked(row);
-    if (row.baseline) row.baseline.active = row.status === '可写';
+function currentManualProof(row,facts=[]) {
+  return Array.isArray(row.factQuotes) && row.factQuotes.length>0 &&
+    row.manualProofDigest===digest([row.point,row.factQuotes]) &&
+    row.proof===row.factQuotes.map(q=>q.quote).join('\n') &&
+    JSON.stringify(row.factIds)===JSON.stringify([...new Set(row.factQuotes.map(q=>q.factId))]) &&
+    row.factQuotes.every(q=>q.quote && facts.some(f=>f.id===q.factId && factIsKnown(f) && String(f.value).includes(q.quote) &&
+      (!q.supplierQuestion || f.supplierQuestion===q.supplierQuestion)));
+}
+
+export async function bindManualSellingEvidence(rows,sourceFacts,ask,market) {
+  const {facts}=splitProductInputs([...sourceFacts,...sellingConfirmationFacts(rows)]);
+  const pending=rows.filter(r=>r.manual && !r.retired && sellingCandidateChecked(r) && !currentManualProof(r,facts));
+  if (!pending.length) return rows;
+  const byFact=new Map(facts.map(f=>[f.id,f]));
+  const compact=[];
+  for(const fact of facts) {
+    const excerpts=await evidenceExcerpts([fact.value],pending.map(r=>r.point).join('、')+' · '+fact.field,ask,Math.max(300,Math.floor(6200/facts.length)));
+    if(excerpts.length) compact.push({id:fact.id,field:fact.field,question:fact.supplierQuestion,value:excerpts.join('\n')});
   }
-  return rows;
+  const proposed=[];
+  for(const group of packBySize(pending,r=>r.point.length,2500,8)) {
+    if (!compact.length) break;
+    const input={directions:group.map((r,i)=>({number:i+1,point:r.point})),facts:compact};
+    const result=await ask('为用户另加的卖点匹配已经确认的本品原文。每个方向只选择实际能支持原意的引文。原句不足时返回空 quotes，不得用买家问题或竞品能力补足。输出 {"matches":[{"number":1,"quotes":[{"factId":"已提供的编号","quote":"连续原文"}]}]}。\n'+JSON.stringify(input),'正在匹配补充卖点的本品原文');
+    if (!Array.isArray(result?.matches)) throw Error('补充卖点未返回原文匹配结果，请重试。');
+    for(const [i,row] of group.entries()) {
+      const matches=result.matches.filter(m=>m?.number===i+1);
+      const refs=matches.length===1 && matches[0].quotes;
+      if (!Array.isArray(refs) || !refs.length || refs.some(q=>!text(q?.quote) || /[？?]/u.test(q.quote) ||
+        !compact.some(f=>f.id===q.factId && f.value.includes(q.quote)))) continue;
+      const factQuotes=refs.map(({factId,quote})=>({factId,quote,...(byFact.get(factId).supplierQuestion && {supplierQuestion:byFact.get(factId).supplierQuestion})}));
+      const factIds=[...new Set(factQuotes.map(q=>q.factId))];
+      try { verifySpecifications({text:row.point},{facts,citedFactIds:factIds,market}); } catch { continue; }
+      proposed.push({...row,feature:row.point,benefit:'',scenario:'',buyer:'',userQuestion:'',imageModule:'',
+        proof:factQuotes.map(q=>q.quote).join('\n'),factIds,factQuotes,
+        manualProofDigest:digest([row.point,factQuotes]),evidence:factQuotes.map(q=>evidenceLine({...byFact.get(q.factId),value:q.quote})).join('\n')});
+    }
+  }
+  const accepted=await auditSellingEvidence(proposed,byFact,ask);
+  const bound=new Map(accepted.map(r=>[r.id,r]));
+  const missing=pending.filter(r=>!bound.has(r.id));
+  if (missing.length) throw Error('以下补充卖点缺少已确认的本品依据：'+missing.map(r=>'「'+r.point+'」').join('、')+'。请取消这些条目，或回到第二步补充相应资料。');
+  return rows.map(r=>bound.get(r.id) || r);
 }
 
-export function selectedSellingCandidates(rows) {
-  const ranked = rows
-    .filter(row => !row.retired && sellingCandidateChecked(row) && text(row.point) &&
-      (verifiedSellingCandidate(row) || (row.userSelected === true &&
-        (!confirmationClaim(row) || row.confirmedQuestion === questionFor(row)))))
-    .sort((a, b) => Number(a.rank) - Number(b.rank));
-  const claims = new Map(sellingConfirmationFacts(ranked).map(f => [f.id,f.value]));
-  return deduplicate(ranked).map(row => {
-    const claim = claims.get(row.id);
-    if (claim) return {id:row.id,version:row.version,rank:row.rank,point:claim,feature:claim,proof:claim,
-      factIds:[row.id],analysisIds:row.analysisIds,reviewIds:row.reviewIds};
-    return verifiedSellingCandidate(row) ? row : {...row, matchConfirmedFacts:true};
-  });
+export function selectedSellingCandidates(rows,facts) {
+  const ranked=sellingOptions(rows,facts).filter(row=>sellingCandidateChecked(row) &&
+    (verifiedSellingCandidate(row) || historicalSellingClaim(row) || row.manual || row.legacyFactMatch))
+    .sort((a,b)=>Number(a.rank)-Number(b.rank));
+  const current=[...(facts || []),...sellingConfirmationFacts(rows)];
+  return deduplicate(ranked.filter(row=>!row.manual || currentManualProof(row,current)));
 }
 
-export function confirmSellingCandidates(rows, candidateIds, additions, batch) {
-  const requested = new Set(candidateIds ?? selectedSellingCandidates(rows).map(row=>row.id));
+export function confirmSellingCandidates(rows, candidateIds, additions, batch, facts) {
+  const options = sellingOptions(rows,facts).filter(row=>row.manual || row.legacyFactMatch || historicalSellingClaim(row) || verifiedSellingCandidate(row));
+  const eligible = new Map(options.map(row=>[row.id,row]));
+  const requested = new Set(candidateIds ?? options.filter(sellingCandidateChecked).map(row=>row.id));
   const pointKey = value => text(value).normalize('NFKC').replace(/\s+/gu, ' ').toLowerCase();
-  const byPoint = new Map(rows.filter(row => text(row.point)).map(row => [pointKey(row.point), row]));
+  const byPoint = new Map(options.filter(row => text(row.point)).map(row => [pointKey(row.point), row]));
   const selected = new Set(requested);
   const appended = [];
   let rank = rows.reduce((highest, row) => Math.max(highest, Number(row.rank) || 0), 0);
   for (const point of additions) {
     const normalized = pointKey(point);
     if (!normalized) continue;
+    if (containsSellingAside(point)) throw Error('补充卖点请直接写产品功能或使用效果，去掉括号、核实和购前提醒。');
     let row = byPoint.get(normalized);
     if (!row) {
       row = {
@@ -170,16 +170,16 @@ export function confirmSellingCandidates(rows, candidateIds, additions, batch) {
     }
     selected.add(row.id);
   }
-  return [...rows, ...appended].map(row => {
-    const active = Boolean(text(row.point) && selected.has(row.id));
-    return { ...row, active, userSelected: active,
-      confirmedQuestion:active && row.status === '待核实' && confirmationClaim(row) ? questionFor(row) : '' };
+  return [...rows.map(row=>eligible.get(row.id) || {...row,retired:true}),...appended].map(row=>{
+    const active=!row.retired && selected.has(row.id);
+    return {...row,active,userSelected:active};
   });
 }
 
 function evidenceLine(row) {
   return [
     row.field,
+    row.supplierQuestion,
     row.value,
     row.dimension,
     row.ownValue,
@@ -188,7 +188,8 @@ function evidenceLine(row) {
     row.theme,
     row.finding,
     row.excerpt,
-    row.evidence || row.excerptSource || row.source || row.证据位置
+    row.kind==='comparison' ? [row.peerQuote,row.链接].filter(Boolean).join(' · ') :
+      row.evidence || row.excerptSource || row.source || row.证据位置
   ]
     .filter((v) => v != null && v !== '')
     .join(' · ');
@@ -210,7 +211,7 @@ function deduplicate(rows) {
   });
 }
 
-const coreFields = {themeKey:'主题', point:'卖点', benefit:'收益', reason:'取舍理由'};
+const coreFields = {themeKey:'主题', point:'卖点', reason:'取舍理由'};
 
 async function completeProposals(proposals, inputs, ask) {
   const missing = proposals.flatMap((row,index) => {
@@ -220,9 +221,10 @@ async function completeProposals(proposals, inputs, ask) {
   if (!missing.length) return proposals;
   const prompt = [
     '补全候选卖点缺失字段。按 number 返回 JSON {"repairs":[{"number":1,"fields":{"reason":"取舍理由"}}]}。',
-    '只补每条 fields 列出的字段，保留原候选的意思。themeKey 为稳定主题，point 为候选说法，benefit 为具体买家收益，reason 为取舍理由。',
-    '根据本批输入及原候选已有证据补全。缺少证据的方向写清待核实条件和核实后的用途，不能编造参数、承诺或引用。',
-    JSON.stringify({inputs, missing})
+    '只补每条 fields 列出的字段，保留原候选的意思。themeKey 为稳定主题，point 为候选说法，point 应可独立展示，reason 为取舍理由。',
+    '可从部件、场景或买家的动作写起，按该项内容选择句式，避免所有卖点都以“本品”开头。',
+    '根据本批输入及原候选已有证据补全。只使用已有本品引文，不能编造参数、承诺或引用。',
+    JSON.stringify({missing, facts:inputs.facts.filter(f=>missing.some(m=>m.candidate?.factIds?.includes(f.id)))})
   ].join('\n');
   const response = await ask(prompt, '正在补全候选卖点缺失字段');
   const repairs = Array.isArray(response?.repairs) ? response.repairs : [];
@@ -244,27 +246,33 @@ async function completeProposals(proposals, inputs, ask) {
 
 export async function prepareSellingCandidates(book, ask) {
   const batch = book.project.batch;
-  const { facts, questions } = splitProductInputs(listingFacts(book));
-  const analysis = scopeRows(book, '竞品分析');
-  const reviews = scopeRows(book, '评论原文').filter((r) => r.kind === 'reviewTheme');
+  const prior = scopeRows(book, '卖点提取');
+  const { facts, questions } = splitProductInputs([...listingFacts(book),...sellingConfirmationFacts(prior)]);
+  const reviews = usableReviewThemes(scopeRows(book, '评论原文'));
+  const analysis = usableComparisons(scopeRows(book, '竞品分析'),reviews).filter(r=>!isPriceDimension(r.dimension) &&
+    !scooterWheelDimension(book.project.name,r.competitor,r.dimension));
   const keywords = book.stages?.keywords?.status === 'confirmed' ? scopeRows(book, '关键词')
     .filter(r => text(r.term) && r.active !== false && canUseInListing(r))
     .map(({id, term, layer, searchIntent}) => ({id, term, layer, searchIntent})) : [];
-  const prior = scopeRows(book, '卖点提取');
-  const edits = prior.filter(r => !r.retired && bool(r.active) && modified(r).some(k => claimFields.includes(k)))
+  const edits = prior.filter(r => !r.retired && modified(r).some(k => claimFields.includes(k)))
     .map(r => ({themeKey:r.themeKey, ...Object.fromEntries(modified(r).filter(k => claimFields.includes(k)).map(k => [k,r[k]]))}));
   const title = book.sheets.标题?.find((r) => r.id === 'current');
   if (!title?.text) throw Error('提取卖点前需要已确认的标题。');
+  const research = book.project.socialSceneResearch;
+  const socialScenes = research?.batch === batch && Array.isArray(research.scenes)
+    ? research.scenes.filter(row => row && [row.platform,row.url,row.quote,row.scene].every(text))
+      .map(({platform,url,quote,scene,audience})=>({platform,url,quote,scene,...(text(audience) && {audience})}))
+    : [];
   const inputs = {
     product: book.project.name,
     market: book.project.market,
     title: { text: title.text },
-    facts: facts.map((r) => ({ id: r.id, field: r.field, value: r.value, evidence: r.evidence, source:r.source })),
+    facts: facts.map(({id,field,supplierQuestion,value,source}) => ({id,field,supplierQuestion,value,source})),
     userSpecifications:userSpecifications(facts),
     customerQuestions: questions.map(({id,field,value}) => ({id,field,value})),
+    ...(socialScenes.length && {socialScenes}),
     keywords,
     editedClaims: edits,
-    competitorExamples: competitorBulletExamples(scopeRows(book, '官网竞品')),
     comparisons: analysis.map((r) => ({
       id: r.id,
       dimension: r.dimension,
@@ -272,6 +280,7 @@ export async function prepareSellingCandidates(book, ask) {
       ownValue: r.ownValue,
       competitorValue: r.competitorValue,
       scene: r.scene,
+      need: r.need,
       finding: r.finding,
       impact: r.impact,
       boundary: r.boundary,
@@ -289,45 +298,59 @@ export async function prepareSellingCandidates(book, ask) {
       sampleCount: r.sampleCount,
       sampleTotal: r.sampleTotal,
       excerpt: r.excerpt,
-      source: r.excerptSource,
       boundary: r.boundary
     }))
   };
-  const signature = digest(['selling-yes-no-v1',batch, inputs]);
+  const signature = digest(['selling-evidence-v3',batch, inputs]);
   if (book.project.sellingContext === signature) return null;
-  let sameLegacyInputs = book.project.sellingContext === digest(['painpoint-map-v3',batch, inputs]);
-  // An older workbook keyed these same inputs by title revision as well.
-  if (book.project.sellingContext) {
-    const versions = new Set([title.version]);
-    for (const event of book.sheets.版本记录 || []) if (event.reference === '标题:current') {
-      for (const row of [event.before,event.after]) if (row?.text === title.text) versions.add(row.version);
-    }
-    for (const version of versions) {
-      const legacy = {...inputs,title:{text:title.text,version}};
-      if (book.project.sellingContext === digest(['painpoint-map-v2',batch,legacy])) sameLegacyInputs = true;
-    }
-  }
-  if (sameLegacyInputs && prior.some(row=>!row.retired)) {
-    return {signature,rows:await reviseSellingQuestions(prior,ask)};
-  }
-  const [guide, method, mappingPrompt, template] = await Promise.all(
-    ['../SKILL.md', '../references/decision-guide.md', '../prompts/painpoint-mapping-prompt.md', '../templates/extraction.json'].map((f) =>
+  const [mappingPrompt, template] = await Promise.all(
+    ['../prompts/painpoint-mapping-prompt.md', '../templates/extraction.json'].map((f) =>
       readFile(new URL(f, import.meta.url), 'utf8')
     )
   );
-  const prompt = [
-    guide,
-    method,
-    mappingPrompt,
-    '提取本批卖点候选；按以下 JSON 模板输出 candidates 数组，每项采用一个不同的买家收益。空数组表示现有证据不能形成候选。',
-    template,
-    JSON.stringify(inputs)
-  ].join('\n\n');
-  let proposals = [];
-  if (facts.length || questions.length || analysis.length || reviews.length) {
-    const result = await ask(prompt);
-    if (!Array.isArray(result?.candidates)) throw Error('卖点提取未返回候选列表，请重试。');
-    proposals = await completeProposals(result.candidates, inputs, ask);
+  const retainedChoices=sellingOptions(prior,facts).filter(row=>row.manual || historicalSellingClaim(row));
+  const retainedTopics=retainedChoices.map(row=>row.point);
+  const proposals = [];
+  if (facts.length) {
+    const compactFacts=[];
+    for(const f of inputs.facts) {
+      const segments=await evidenceExcerpts([f.value],book.project.name+' · '+f.field,ask,Math.max(300,Math.floor(6000/facts.length)));
+      if (segments.length) compactFacts.push({...f,value:segments.join('\n')});
+    }
+    const usedReviews=new Set();
+    const evidence=inputs.comparisons.map(comparison=>{
+      const reviewThemes=inputs.reviewThemes.filter(t=>comparison.reviewThemeIds?.includes(t.id));
+      for(const t of reviewThemes) usedReviews.add(t.id);
+      return {comparison,reviewThemes};
+    });
+    for(const theme of inputs.reviewThemes.filter(t=>!usedReviews.has(t.id))) evidence.push({reviewThemes:[theme]});
+    const packets=packBySize(evidence,r=>JSON.stringify(r).length,5500,10);
+    if (!packets.length) packets.push([]);
+    for(const packet of packets) {
+      const material={...inputs,facts:compactFacts,comparisons:packet.flatMap(p=>p.comparison || []),
+        reviewThemes:[...new Map(packet.flatMap(p=>p.reviewThemes).map(r=>[r.id,r])).values()]};
+      let page=0,more;
+      do {
+        const input={...material,alreadyCovered:[...new Set([...retainedTopics,...proposals.map(r=>r.themeKey)])]};
+        const prompt=[mappingPrompt,'提取本批卖点候选。每次至多 5 条新购买需求，按优先级排序，字段各用一句短话。若此批仍有证据支持其他不同需求，hasMore 填 true。alreadyCovered 含保留的手工卖点和已覆盖的主题。同一部件做同一件事只保留一条，换个场景或措辞也不重复。',template,JSON.stringify(input)].join('\n\n');
+        let result=await ask(prompt);
+        const chinese=result=>Array.isArray(result?.candidates) && result.candidates.every(r=>!r?.point ||
+          (/\p{Script=Han}/u.test(r.point) || /^[A-Z\d][A-Z\d +/.\-]{0,15}$/u.test(r.point)) && (!r.benefit || /\p{Script=Han}/u.test(r.benefit)));
+        if (Array.isArray(result?.candidates) && !chinese(result)) {
+          result=await ask('请用简体中文填写候选卖点及收益，保留来源原句的语言与内容。\n'+prompt);
+          if (!chinese(result)) throw Error('候选卖点及收益需要中文，来源引文保留原文。');
+        }
+        if (!Array.isArray(result?.candidates)) throw Error('卖点提取未返回候选列表，请重试。');
+        const fresh=result.candidates.filter(r=>r && r.status!=='待核实' && !/[？?]$/u.test(text(r.point)) &&
+          Array.isArray(r.factIds) && r.factIds.length && r.factIds.every(id=>{
+            const quote=text(r.factQuotes?.find?.(entry=>entry.factId===id)?.quote) || text(r.proof);
+            return quote && compactFacts.some(f=>f.id===id && f.value.includes(quote));
+          }) && !input.alreadyCovered.some(t=>key(t)===key(r?.themeKey)) &&
+          !scooterWheelDimension(book.project.name,'',[r.themeKey,r.feature,r.point,r.userQuestion].join(' ')));
+        proposals.push(...await completeProposals(fresh,material,ask));
+        more=result.hasMore===true && fresh.length>0 && ++page<4 && proposals.length<20;
+      } while(more);
+    }
   }
   const byFact = new Map(facts.map((r) => [r.id, r])),
     byAnalysis = new Map(analysis.map((r) => [r.id, r])),
@@ -369,24 +392,12 @@ export async function prepareSellingCandidates(book, ask) {
         ...analysisIds.map((id) => '竞品 · ' + evidenceLine(byAnalysis.get(id))),
         ...reviewIds.map((id) => '评论 · ' + evidenceLine(byReview.get(id)))
       ].join('\n');
-      let status = raw.status === '待核实' ? '待核实' : '可写';
-      let reason = text(raw.reason);
-      const evidenceGap = !proof || !Array.isArray(raw.factIds) ||
-        citedFacts.length !== new Set(raw.factIds).size;
-      if (!completeMapping({...mapping,feature:raw.feature}) || evidenceGap) {
-        status = '待核实';
-        reason += evidenceGap ? ' 需补充对应本品材料、工艺或规格／实测数据原句。' :
-          ' 需补全需求、购买问题、解决方案、证据类型、决策环节或图片模块。';
-      }
+      if ([raw.point,raw.feature,raw.benefit].some(containsSellingAside)) return null;
+      if (!proof || citedFacts.length!==new Set(raw.factIds).size || !completeMapping({...mapping,feature:raw.feature})) return null;
       try {
-        verifySpecifications(
-          { text: [raw.point, raw.feature, raw.benefit, raw.scenario, raw.imageModule].join(' '), zh: '' },
-          { facts, citedFactIds:citedFacts.map(f=>f.id), market: String(book.project.market).toLowerCase() }
-        );
-      } catch (e) {
-        status = '待核实';
-        reason += ' ' + e.message;
-      }
+        verifySpecifications({text:[raw.point,raw.feature,raw.benefit,raw.scenario,raw.imageModule].join(' ')},
+          {facts,citedFactIds:citedFacts.map(f=>f.id),market:String(book.project.market).toLowerCase()});
+      } catch { return null; }
       return {
         id,
         batch,
@@ -394,80 +405,47 @@ export async function prepareSellingCandidates(book, ask) {
         retired: false,
         themeKey: text(raw.themeKey),
         ...mapping,
-        point: text(raw.point),
-        feature: text(raw.feature),
-        benefit: text(raw.benefit),
+        point: sellingCopyText(raw.point),
+        feature: sellingCopyText(raw.feature),
+        benefit: sellingCopyText(raw.benefit),
         scenario: text(raw.scenario),
         buyer: text(raw.buyer),
         priority: Math.max(1, Math.min(3, Math.round(Number(raw.priority) || 1))),
-        status,
-        reason,
-        evidence: evidence || '缺少可追溯的本品资料',
+        status:'可写',
+        reason:text(raw.reason),
+        factQuotes:citedFacts.map(f=>({factId:f.id,quote:f.value,...(f.supplierQuestion && {supplierQuestion:f.supplierQuestion})})),
+        evidence,
         factIds: citedFacts.map(fact => fact.id),
         analysisIds,
         reviewIds,
         rank: index + 1
       };
     })
-    .filter((r) => !manuallyDeleted.has(r.id));
+    .filter((r) => r && !manuallyDeleted.has(r.id));
   rows.sort(
     (a, b) =>
-      Number(b.status === '可写') - Number(a.status === '可写') ||
       b.priority - a.priority ||
       Number(!!b.reviewIds.length) - Number(!!a.reviewIds.length) ||
       Number(!!b.analysisIds.length) - Number(!!a.analysisIds.length) ||
       a.rank - b.rank
   );
-  const fresh = deduplicate(rows);
-  for (const [index, row] of fresh.entries()) {
-    row.rank = index + 1;
-    row.active = row.status === '可写';
-    row.verifiedDigest = row.status === '可写' ? proofDigest(row) : '';
-    row.baseline = Object.fromEntries(editable.map((k) => [k, row[k]]));
-    const old = byId.get(row.id);
-    if (typeof old?.userSelected === 'boolean' && !old.retired && old.point === row.point && old.status === row.status) {
-      row.userSelected = old.userSelected;
-      row.active = bool(old.active);
+  const accepted=await auditSellingEvidence(rows,byFact,ask);
+  const fresh=deduplicate(accepted);
+  let lastRank=prior.filter(row=>!row.retired).reduce((max,row)=>Math.max(max,Number(row.rank)||0),0);
+  for (const row of fresh) {
+    const old=byId.get(row.id);
+    row.rank=(!old?.retired && Number(old?.rank)>0) ? Number(old.rank) : ++lastRank;
+    row.active=true;
+    row.verifiedDigest=proofDigest(row);
+    row.baseline=Object.fromEntries(editable.map(k=>[k,row[k]]));
+    if (!old || old.retired) continue;
+    if (typeof old.userSelected==='boolean') {
+      row.userSelected=old.userSelected;
+      row.active=bool(old.active);
     }
-    if (old && !old.retired) for (const field of modified(old)) {
-      if (claimFields.includes(field)) row.baseline[field] = old.baseline[field];
-      row[field] = old[field];
-      if (field === 'userQuestion') row.questionSource = '用户编辑';
-    }
-    if (!completeMapping(row) || row.verifiedDigest !== proofDigest(row) || row.baseline.status !== '可写') {
-      row.status = '待核实';
-      row.active = old?.userSelected === true && bool(old.active);
-      row.verifiedDigest = '';
-    }
+    for (const field of modified(old).filter(k=>['rank','priority','active'].includes(k))) row[field]=old[field];
   }
-  // An edited theme may have been rephrased by a subsequent extraction. Keep the user's wording for review.
-  const freshIds = new Set(fresh.map((r) => r.id));
-  const manual = prior.filter(row => !row.retired && row.manual === true);
-  const carried = prior
-    .filter((r) => !r.retired && !r.manual && !freshIds.has(r.id) && modified(r).length)
-    .map((r) => ({
-      ...r,
-      version,
-      status: '待核实',
-      verifiedDigest: '',
-      active: false,
-      reason: '来源已更新，请核对该手改候选的证据。'
-    }));
-  const current = deduplicate([
-    ...manual,
-    ...deduplicate([
-      ...carried,
-      ...fresh.filter((r) => modified(byId.get(r.id) || {}).length),
-      ...fresh
-    ]).slice(0, 20)
-  ]);
-  await formatPendingQuestions(current, ask);
-  for (const row of current.filter(r=>r.status === '待核实' && !r.manual)) {
-    const old = byId.get(row.id);
-    row.active = Boolean(old?.userSelected && bool(old.active) && old.confirmedQuestion === questionFor(row));
-    row.userSelected = row.active;
-    row.confirmedQuestion = row.active ? questionFor(row) : '';
-  }
+  const current=deduplicate([...retainedChoices,...fresh.slice(0,20)]);
   const retained = new Set(current.map((r) => r.id));
   const retired = prior
     .filter((r) => !r.retired && !retained.has(r.id))

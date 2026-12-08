@@ -16,19 +16,89 @@ test('一个任务按站点复用，关闭后重建，接力继续使用原标�
   t.after(()=>browser.close());
   const ctx=await browser.newContext(), first=await ctx.newPage();
   const file=join(dir,'tabs.json'), pages=new CollectionPages(file);
-  const list=await pages.get(first,'bluewhale'), shop=await pages.get(first,'mercado');
-  assert.equal(await pages.get(first,'bluewhale'),list);
-  assert.equal(await pages.get(first,'mercado'),shop);
-  const amazon=await pages.get(first,'amazon');
+  const list=await pages.getEgo(first,'bluewhale');
+  assert.equal(await pages.getEgo(first,'bluewhale'),list);
+  const amazon=await pages.getEgo(first,'amazon');
   await amazon.close();
   const resume=new CollectionPages(file);
-  assert.equal(await resume.get(first,'mercado'),shop);
-  assert.equal(await resume.get(first,'bluewhale'),list);
-  const replacement=await resume.get(first,'amazon');
+  assert.equal(await resume.getEgo(first,'bluewhale'),list);
+  const replacement=await resume.getEgo(first,'amazon');
   assert.notEqual(replacement,amazon);
   await resume.leaveOpen('amazon');
   await resume.close();
   assert.deepEqual(new Set(ctx.pages()),new Set([first,replacement]));
+});
+
+test('两站的榜单、详情与联想词直接进入紫鸟，连接失败保留断点', async () => {
+  for (const market of ['br','mx']) {
+    for (const [source,cursor] of [['mercado',null],['mercado',{items:[{productId:'MLB123'}],index:0}],['suggestions',null]]) {
+      const calls = [];
+      const result = await collectBatch({source,project:{market,price:100},cursor}, {
+        browser:() => assert.fail('美客多不依赖 Ego Lite'),
+        pages:{getMercado:async country => { calls.push(country); throw Error('紫鸟连接中断'); }}
+      });
+      assert.deepEqual(calls,[market]);
+      assert.equal(result.error,'紫鸟连接中断');
+      assert.equal(result.done,false);
+      assert.deepEqual(result.cursor,cursor);
+    }
+  }
+});
+
+test('紫鸟按市场复用标签，进程接力恢复同一个目标，人工验证保留页面', async t => {
+  const {mkdtemp,readFile,rm}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {navigate}=await import('../lib/browser.js');
+  const dir=await mkdtemp(join(tmpdir(),'workbench-ziniao-routing-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const file=join(dir,'targets.json'), calls=[], closed=[];
+  const open=async (market,{resume}) => {
+    const reference=resume || {market,storeId:'store-'+market,targetId:'tab-'+market};
+    calls.push({market,resume});
+    return {reference,isClosed:()=>false,close:async()=>closed.push(market),
+      goto:async()=>null,url:()=>'https://www.mercadolivre.com.br/captcha/wall'};
+  };
+  const pages=new CollectionPages(file,open);
+  const br=await pages.getMercado('br');
+  assert.equal(await pages.getMercado('br'),br);
+  const mx=await pages.getMercado('mx');
+  assert.notEqual(mx,br);
+  const next=new CollectionPages(file,open);
+  const resumedBr=await next.getMercado('br');
+  await next.getMercado('mx');
+  assert.deepEqual(calls.slice(2),[{market:'br',resume:br.reference},{market:'mx',resume:mx.reference}]);
+  await assert.rejects(navigate(resumedBr,'https://www.mercadolivre.com.br'),/紫鸟买家页面/);
+  assert.deepEqual(JSON.parse(await readFile(file,'utf8')),{'ziniao:mx':mx.reference});
+  await next.close();
+  assert.deepEqual(closed,['mx']);
+});
+
+test('联想词通过当地买家搜索框输入一次，并保存该站的原词', {skip:process.env.WORKBENCH_EGO_TEST!=='1'}, async t => {
+  const browser=await launchEgoTestBrowser();
+  t.after(()=>browser.close());
+  for (const [market,domain,query,term] of [
+    ['br','mercadolivre.com.br','secador de cabelo','secador de cabelo portátil'],
+    ['mx','mercadolibre.com.mx','secadora de cabello','secadora de cabello portátil']
+  ]) {
+    const page=await browser.newPage(), inputs=[];
+    await page.route('**/*', route=>route.fulfill({contentType:'text/html; charset=utf-8',
+      body:'<input name="as_word" aria-controls="matches"><ul id="matches" hidden><li role="option">'+term+
+        '</li></ul><script>document.querySelector("input").oninput=()=>matches.hidden=false</script>'}));
+    page.inputSearch=async (selector,text,{submit})=>{
+      inputs.push({text,submit});
+      await page.locator(selector).fill(text);
+    };
+    const result=await collectBatch({source:'suggestions',project:{market,price:100,query}}, {
+      browser:()=>assert.fail('美客多联想词不打开 Ego Lite'),
+      pages:{getMercado:async country=>{assert.equal(country,market);return page;}}
+    });
+    assert.equal(result.error,null);
+    assert.deepEqual(inputs,[{text:query,submit:false}]);
+    assert.deepEqual(result.rows.关键词.map(row=>[row.关键词,row.站点,new URL(row.证据位置).hostname]),
+      [[term,market.toUpperCase(),'www.'+domain]]);
+    await page.close();
+  }
 });
 
 for (const [market, site] of [['br','MLB'],['mx','MLM']]) {
@@ -39,6 +109,8 @@ for (const [market, site] of [['br','MLB'],['mx','MLM']]) {
       总销量:2,评论数:1,价格:94.5,'7天销量':0};
     assert.equal(readCandidate(sample,scope)['7天销量'],0);
     assert.equal(readCandidate({...sample,价格:283.5},scope).蓝鲸同步售价,283.5);
+    assert.equal(readCandidate({售价:200,...sample},scope).蓝鲸同步售价,94.5);
+    assert.equal(readCandidate({...sample,价格:'',折后价:200},scope).蓝鲸同步售价,200);
     for(const bad of [{评论数:0},{总销量:1},{价格:285},{总销量:''},{类目:'其他'},{币种:'USD'}]){
       assert.throws(()=>readCandidate({...sample,...bad},scope));
     }
@@ -152,21 +224,37 @@ test('Wesco 官网显示 R$548,80，搜索卡片和商品页都可独立采价',
     let priceHtml='';
     await page.route('**/*',route=>route.fulfill({contentType:'text/html; charset=utf-8',
       body:'<h1>Wesco WS8911K</h1><input name="item_id" value="MLB999"><div class="ui-pdp-variations"></div>'+priceHtml}));
-    const services={browser:run=>run(page),pages:{get:async()=>page}};
+    const services={pages:{getMercado:async()=>page}};
     const read=entry=>collectBatch({project,source:'mercado',cursor:{items:[entry],index:0,query:'nivel laser'}},services);
     const card=await read({...item,price:548.8});
     assert.equal(card.error,null);
-    assert.equal(card.rows['官网竞品'][0].折后价,548.8);
+    assert.equal(card.rows['官网竞品'][0].价格,548.8);
+    assert.equal(Object.hasOwn(card.rows['官网竞品'][0],'折后价'),false);
     assert.match(card.rows['官网竞品'][0].价格依据,/搜索卡片/);
     const missing=await read(item);
-    assert.equal(missing.coverage.价格核对状态,'折后价待核实');
+    assert.equal(missing.coverage.价格核对状态,'价格待核实');
     priceHtml='<section class="ui-pdp-price"><div class="ui-pdp-price__second-line"><span class="andes-money-amount"><span class="andes-money-amount__currency-symbol">R$</span><span class="andes-money-amount__fraction">548</span>,<span class="andes-money-amount__cents">80</span></span></div></section>';
+    const cdn='https://http2.mlstatic.com/';
+    const poster=cdn+'D_NQ_NP_699243-MLA102076457614_122025-F.jpg';
+    const photo=cdn+'portrait.webp', second=cdn+'back.jpg', detailPhoto=cdn+'details.jpg';
+    priceHtml+='<div class="ui-pdp-gallery"><div class="ui-pdp-gallery__wrapper"><div class="ui-pdp-gallery__wrapper"><figure class="ui-pdp-gallery__figure">'+
+      '<section class="clip-wrapper ui-pdp-gallery__figure__clip"><img class="clip-wrapper__thumbnail" data-src="'+poster+'"></section></figure></div>'+
+      '<figure class="ui-pdp-gallery__figure"><img width="80" height="160" data-zoom="'+photo+'"></figure>'+
+      '<figure class="ui-pdp-gallery__figure"><img data-src="'+second+'"></figure></div></div>'+
+      '<div class="ui-pdp-description"><img data-src="'+detailPhoto+'"><img data-src="'+poster.replace('-F.jpg','-O.webp')+'">'+
+      '<figure><video poster="'+cdn+'detailPoster.jpg"></video><img data-src="'+cdn+'detailPoster.jpg"></figure></div>'+
+      '<aside><video poster="'+cdn+'unrelated.jpg"></video></aside>';
     const detail=await read(item);
     assert.equal(detail.error,null);
-    assert.equal(detail.rows['官网竞品'][0].折后价,548.8);
+    assert.equal(detail.rows['官网竞品'][0].价格,548.8);
+    assert.deepEqual(detail.rows['官网竞品'][0].主图及轮播图,[photo,second]);
+    assert.deepEqual(detail.rows['官网竞品'][0].详情图,[detailPhoto]);
+    assert.deepEqual(new Set(detail.rows['官网竞品'][0].视频封面),new Set([poster,cdn+'detailPoster.jpg']));
     const blue=await verifyBluePrice(page,{id:productId,url,title:item.title,price:511},'br',
       {minPrice:232.83,maxPrice:698.47,currency:'BRL'});
-    assert.deepEqual([blue.折后价,blue.状态],[548.8,'入带']);
+    assert.deepEqual([blue.价格,blue.状态],[548.8,'入带']);
+    assert.equal(blue.imageUrl,photo);
+    assert.deepEqual(new Set(blue.视频封面),new Set([poster,cdn+'detailPoster.jpg']));
     const outside=await read({...item,price:700});
     assert.match(outside.coverage.note,/超出/);
   } finally {await browser.close();}
@@ -198,7 +286,7 @@ test('Amazon 商品页标注千位缩写时按星级写入最多 15 条正文', 
     await page.route('**/*',r=>r.fulfill({contentType:'text/html',body:new URL(r.request().url()).pathname.startsWith('/dp/')?
       '<h1 id="productTitle">Laser</h1><span id="acrCustomerReviewText">(1.2K)</span><a data-hook="see-all-reviews-link-foot" href="/product-reviews/'+asin+'">Reviews</a>':html}));
     const result=await collectBatch({source:'amazon',project:{market:'br',price:100},cursor:{items:[{asin}],index:0}},{
-      browser:fn=>fn(page),pages:{get:async()=>page}
+      browser:fn=>fn(page),pages:{getEgo:async()=>page}
     });
     assert.equal(result.error,null);
     assert.equal(result.rows.官网竞品[0].评论数,1200);

@@ -1,10 +1,14 @@
-import { sellingCandidateChecked } from './selling-selection.js';
-import { supplementQuestions } from './supplement-questions.js';
+import { containsSellingAside, sellingCandidateChecked, sellingCopyText, sellingOptions } from './selling-selection.js';
+import { awaitingSupplement, numberedSupplierQuestions, pendingSupplierReplies, supplierQuestionLabel, supplierReplies, supplementQuestions } from './supplement-questions.js';
 import { confirmAction } from './confirmation-dialog.js';
 import { translationListings, pendingFields } from './listing-translation.js';
-import { keywordRepresentatives } from './keyword-number.js';
+import { keywordCandidateChecked, keywordRepresentatives, reviewedKeyword } from './keyword-number.js';
+import { normalizeMarketingKeyword } from './keyword-marketing.js';
+import { identifierTerms, keywordHasIdentifier } from './listing-identifiers.js';
 import { renderCompetitors } from './competitor-panel.js';
+import { clearImageDrafts, renderImageWorkbench } from './image-workbench.js';
 import { archivePanel, confirmedOwnListing } from './case-panel.js';
+import { archiveDisplayMessage, archiveStages } from './review-receipt.js';
 import { jobLabel } from './job-labels.js';
 import { renderProductSections, stepUpdatedAt } from './project-details.js';
 import { newCategoryFields } from './category-fields.js';
@@ -140,25 +144,6 @@ function characterMeter(value, limit, label) {
   meter.append(progress, el('span', count + ' / ' + limit));
   return meter;
 }
-function sellingCandidateLabel(candidate) {
-  const point = candidate.point.trim();
-  const benefit = candidate.benefit?.trim();
-  const pending = candidate.status === '待核实' || point.startsWith('待核实');
-  if (pending && candidate.questionForPoint === point && candidate.confirmationQuestion) return candidate.confirmationQuestion;
-  if (pending && /(?:是否|能否|可否).+[？?]$/u.test(point)) return point;
-  let label = point;
-  if (benefit && benefit !== point) {
-    if (pending) {
-      const sentence = point.replace(/[，,；;：:、]+$/u,'');
-      label = sentence + (/[。！？.!?…]$/u.test(sentence) ? '' : '。') + '\n' + benefit;
-    } else {
-      label += (/[。，！？；：、,.!?;:…][”’」』）)]*$/u.test(point) ? '' : '，') + benefit;
-    }
-  }
-  label = label.replace(/([。！？])[，,]+/gu,'$1');
-  return pending ? label.replace(/([。！？])\s*(?=核实后)/gu,'$1\n').replace(/[，,；;]\s*(?=核实后)/gu,'。\n') : label;
-}
-
 function renderDescriptionPoints(panel, row, locale) {
   // Use the current workbook text so Excel edits are reflected in the list and clipboard.
   const originals = (row.text || '').split(/\r\n?|\n/u);
@@ -341,6 +326,29 @@ function notify(message) {
 
 // Keep following accepted deletions across navigation and reloads.
 const deletePrefix = 'workbench.trash.';
+const deletionUpdates = new BroadcastChannel('workbench.project-deletions');
+function refreshAfterDeletion(id, deleted) {
+  if (deleted) clearImageDrafts(id);
+  if (deleted && location.hash.startsWith('#images/') && decodeURIComponent(location.hash.slice(8)) === id)
+    location.replace('#images');
+  else if (location.hash === '#images' || location.hash === '#history') navigate();
+}
+deletionUpdates.onmessage = ({data}) => {
+  if (data.job) {
+    observeDeletion(data.id, () => ({job:data.job}));
+    if (location.hash === '#images') navigate();
+  } else if (!pendingDeletes.has(data.id)) {
+    refreshAfterDeletion(data.id, data.deleted);
+  }
+};
+
+async function imageProjects() {
+  const projects = await api('projects');
+  for (const p of projects) {
+    if (p.action === 'trash') observeDeletion(p.id, () => ({job:p.job}));
+  }
+  return projects.filter(p => !p.creation && !pendingDeletes.has(p.id));
+}
 function observeDeletion(id, submit) {
   if (pendingDeletes.has(id)) return;
   deleteNotices.get(id)?.remove();
@@ -349,6 +357,7 @@ function observeDeletion(id, submit) {
   async function follow() {
     const key = deletePrefix + id;
     let accepted = false;
+    let deleted = false;
     try {
       const job = (await submit()).job;
       accepted = true;
@@ -361,13 +370,17 @@ function observeDeletion(id, submit) {
           if (err.status === 404) {
             if ((await api('projects')).some(p => p.id === id))
               throw Error('项目仍在历史列表中，请重试。');
+            deleted = true;
             return;
           }
           if (err.status && err.status < 500) throw err;
           await wait(2000);
           continue;
         }
-        if (result.state === 'done') return;
+        if (result.state === 'done') {
+          deleted = true;
+          return;
+        }
         if (result.state === 'error') throw Error(result.error);
         await wait(650);
       }
@@ -376,7 +389,8 @@ function observeDeletion(id, submit) {
     } finally {
       pendingDeletes.delete(id);
       sessionStorage.removeItem(key);
-      if (location.hash === '#history') historyPage().catch(err => notify(err.message));
+      deletionUpdates.postMessage({id, deleted});
+      refreshAfterDeletion(id, deleted);
     }
   }
   void follow();
@@ -419,13 +433,13 @@ async function historyPage() {
     link.href = projectHash(p.id);
     const title = el('h2', p.id);
     title.className = 'break';
-    link.append(title, el('small', p.archived ? '本品已入库 · 正在复盘' : p.job ? (p.progress || jobLabel(p.action, p.stage)) : new Date(p.updated).toLocaleString('zh-CN')));
+    link.append(title, el('small', p.archived ? (archiveStages[p.stage] || '本品')+'已入库 · 正在复盘' : p.job ? archiveDisplayMessage(p.progress || jobLabel(p.action, p.stage)) : new Date(p.updated).toLocaleString('zh-CN')));
     card.append(link);
     if (p.creationError) card.append(el('small', p.creationError));
     const trashId = 'trash-' + p.id;
     const getTrash = () => document.getElementById(trashId);
     const trash = btn(card, '🗑', async () => {
-      const confirmed = await confirmAction({action:'删除', question:'将这个项目及其 Excel 和项目文件移入回收站？',
+      const confirmed = await confirmAction({action:'删除', question:'将含有生图工作表的项目 Excel 移入回收站？',
         subject:p.id, getOpener:getTrash});
       const current = getTrash();
       if (!confirmed || screen !== here || location.hash !== '#history' || !current || current.disabled || pendingDeletes.has(p.id)) return;
@@ -433,7 +447,11 @@ async function historyPage() {
       const currentGallery = currentCard.parentElement;
       currentCard.remove();
       showEmpty(currentGallery);
-      observeDeletion(p.id, () => api(projectPath(p.id), { method: 'DELETE', keepalive: true }));
+      observeDeletion(p.id, async () => {
+        const result = await api(projectPath(p.id), {method:'DELETE', keepalive:true});
+        deletionUpdates.postMessage({id:p.id, job:result.job});
+        return result;
+      });
     });
     trash.id = trashId;
     trash.className = 'trash';
@@ -458,6 +476,14 @@ async function route() {
   content.replaceChildren();
   status.textContent = '';
   if (hash === '#history') return historyPage();
+  if (hash === '#images' || hash.startsWith('#images/')) {
+    setHeader('生图工作台', '', -1, 'images');
+    return renderImageWorkbench({
+      id: decodeURIComponent(hash.slice(8)), content, actions, status, api, post, listProjects:imageProjects,
+      isCurrent: () => screen === here && location.hash === hash,
+      setProjectName: name => setHeader(name, '生图工作台', -1, 'images')
+    });
+  }
   if (hash.startsWith('#project/')) {
     const id = decodeURIComponent(hash.slice(9));
     here.project = id;
@@ -510,8 +536,7 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
   const owner = here.project;
   const key = taskKey(owner);
   const previousActions = [...actions.childNodes];
-  const categoryActions = ['ruleList', 'ruleReview'];
-  const readOnly = ['cases', 'libraryList', 'ruleList'].includes(operation);
+  const readOnly = ['cases', 'libraryList'].includes(operation);
   const disabled = new Set();
   const initialStep = viewed;
   const entryStep = history.state?.step;
@@ -520,7 +545,7 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
   if (here.controls) lockTaskControls(here);
   const resumeNotice = content.querySelector('[data-resume-notice]');
   if (resumeNotice) resumeNotice.hidden = true;
-  status.textContent = jobLabel(operation, data.stage);
+  status.textContent = jobLabel(operation, data.stage, data.operation);
   actions.replaceChildren();
   let id, changed = false, paused = false, pauseButton;
   try {
@@ -559,7 +584,6 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
       const stage = result.stage || data.stage;
       if (result.state !== 'running') {
         here.researchPhase = '';
-        here.researchMessage = '';
         here.controls = null;
         sessionStorage.removeItem(key);
         if (result.state === 'error') {
@@ -573,7 +597,7 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
               changed = true;
             }
           }
-          throw Error(result.archive ? '本品已入库。后续复盘未完成。' + result.error : result.error);
+          throw Error(result.archive ? (archiveStages[stage] || '本品')+'已入库。后续复盘未完成。' + result.error : result.error);
         }
         if (result.value?.sheets) {
           const target = result.value.id;
@@ -591,7 +615,7 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
           render();
           changed = true;
         } else {
-          if (owner && (resumed || !['cases', 'libraryList', 'caseArchiveCompetitor', ...categoryActions].includes(operation))) {
+          if (owner && (resumed || !['cases', 'libraryList', 'caseArchiveCompetitor'].includes(operation))) {
             await readCurrent(owner, here);
             if (screen !== here) return;
             if (resumed || operation !== 'caseRemove') {
@@ -604,7 +628,7 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
         if (screen === here) {
           if (operation === 'caseArchiveOwn') {
             const receipt = result.value;
-            status.textContent = receipt.duplicate ? '该版本已入库。' : receipt.updated ? '本品入库记录已更新。' : '本品已入库。';
+            status.textContent = (archiveStages[stage] || '本品')+(receipt.duplicate ? '该版本已入库。' : receipt.updated ? '入库记录已更新。' : '已入库。');
           } else if (operation === 'caseReviewOwn') {
             status.textContent = result.value?.reviewFailures?.length ? '复盘仍有待处理的栏目，请查看原因。' : '复盘已完成。';
           } else {
@@ -613,7 +637,7 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
         }
         return true;
       }
-      const progress = result.progress || jobLabel(operation, stage);
+      const progress = archiveDisplayMessage(result.progress || jobLabel(operation, stage));
       const research = ['create','collect','retry','skip','supply','resumeSource','translate'].includes(operation);
       const phase = research && (/^正在比较竞品/.test(progress) ? 'comparison' : /^正在采集站内联想词/.test(progress) ? 'suggestions' :
         /^正在提取并核对/.test(progress) ? 'keywords' : '');
@@ -634,14 +658,9 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
         if (archived) here.controls.archived = true;
         render();
       }
-      if (research) {
-        here.researchMessage = progress;
-        const live = content.querySelector('[data-research-progress]');
-        if (live) { live.textContent = progress; live.hidden = false; }
-      }
       if (archived) {
         changed = true;
-        status.textContent = '本品已入库。后台正在复盘，可查看品类库或离开此页。';
+        status.textContent = (archiveStages[stage] || '本品')+'已入库。后台正在复盘，可查看品类库或离开此页。';
       } else {
         status.textContent = paused ? '正在暂停，等待当前批次保存。' : progress;
       }
@@ -656,23 +675,20 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
       await wait(650);
     }
   } catch (err) {
-    if (screen === here) status.textContent = err.message;
-    else notify(err.message);
+    const message=archiveDisplayMessage(err.message,true);
+    if (screen === here) status.textContent = message;
+    else notify(message);
   } finally {
     here.running = false;
     here.researchPhase = '';
-    here.researchMessage = '';
-    if (screen===here) {
-      const live = content.querySelector('[data-research-progress]');
-      if (live) live.hidden = true;
-    }
     here.controls = null;
     if (screen === here) {
       if (!changed) actions.replaceChildren(...previousActions);
       const note = content.querySelector('[data-resume-notice]');
       if (note) {
         note.hidden = false;
-        note.closest('details').open = true;
+        const progress = content.querySelector('.collection-progress');
+        if (progress) progress.open = true;
       }
       for (const control of disabled) control.disabled = false;
     }
@@ -818,7 +834,7 @@ function renderProject() {
       button.textContent = '正在打开…';
       try {
         const result = await post(projectPath(projectId) + '/' + endpoint);
-        if (result.workbookError) status.textContent = 'Excel 入库状态尚未同步 · ' + result.workbookError;
+        if (result.workbookError) status.textContent = 'Excel 入库状态尚未同步 · ' + archiveDisplayMessage(result.workbookError,true);
       } finally {
         button.disabled = false;
         button.textContent = label;
@@ -847,102 +863,12 @@ function renderProject() {
   }
   const rows = (s) => book.sheets[s] || [],
     cp = rows('采集进度').filter((r) => r.batch === p.batch && r.kind !== 'page' && r.source && r.source !== 'caseArchive');
-  const panel = details(body, p.paused ? '采集进度 · 已暂停' : '采集进度');
+  const panel = details(body, '采集进度');
   panel.classList.add('collection-progress');
   panel.hidden = step !== 1;
-  const ongoingSupplement = p.flow !== 'complete' && cp.some(r=>r.supplement && r.status==='running');
-  const reviewingResearch = cp.some(r=>r.supplement) && ['audit','missing','suggestions'].includes(p.flow);
-  const resumable = !p.flow || ['collection','audit','missing','suggestions'].includes(p.flow);
-  const needsResume = resumable && !screen.controls;
-  if (p.paused || needsResume || ongoingSupplement || reviewingResearch) panel.open = true;
-  if (resumable && !p.paused) {
-    const note = el('p', '调研尚未完成，当前没有任务运行。可从已保存的进度继续。');
-    note.dataset.resumeNotice = '';
-    note.hidden = !needsResume;
-    panel.append(note);
-  }
-  if (reviewingResearch) panel.append(el('p',{
-    audit:'补采资料已保存，接下来补译竞品原文并重新比较。',
-    missing:'请核对补采后列出的本品资料缺项。',
-    suggestions:'接下来核对补采后的市场关键词。'
-  }[p.flow]));
-  function showSource(r) {
-    const blue = r.source === 'bluewhale';
-    const sameAttempt = entry => entry.batch === p.batch && (entry.attempt || '') === (r.attempt || '');
-    let counts = '';
-    if (blue) {
-      const saved = new Set(rows('蓝鲸候选').filter(entry=>entry.collector==='bluewhale' && !entry.superseded && sameAttempt(entry)).map(entry=>entry.商品ID).filter(Boolean)).size;
-      const coverage = typeof r.coverage==='string' ? JSON.parse(r.coverage || '{}') : r.coverage;
-      counts = ' · 已采集 ' + saved + ' 件' + (coverage?.exhausted ? '，已到末页' : '');
-    }
-    const reason = r.reason?.includes('蓝鲸可见行缺少商品 ID') ? '' : r.reason?.split(/={3,}\s*logs\s*={3,}|\bCall log:/i, 1)[0].trimEnd();
-    const line = el(
-      'p',
-      (sourceNames[r.source] || r.source) +
-        ' · ' +
-        ({ done: '已完成', failed: '失败', skipped: '已跳过', running: '采集中' }[r.status] ||
-          r.status) + counts + (reason ? ' · ' + reason : '')
-    );
-    panel.append(line);
-    if (p.flow === 'suggestions' && r.status === 'done' && ['suggestions','mercado','bluewhale','library'].includes(r.source)) {
-      btn(panel, '重新采集 ' + sourceNames[r.source], () => action('retry', {source:r.source,restart:true}));
-    }
-    if (p.flow !== 'complete' && ['failed', 'skipped'].includes(r.status)) {
-      btn(panel, '补采 ' + (sourceNames[r.source] || r.source), () =>
-        action('retry', { source: r.source })
-      );
-      if (r.status === 'failed' && r.page > 0)
-        btn(panel, '从第一页重采此来源', () => action('retry', { source: r.source, restart: true }));
-      if (r.status === 'failed')
-        btn(panel, '用现有结果继续', () => action('skip', { source: r.source }));
-    }
-  }
-  for (const r of cp.filter(r=>r.source!=='suggestions')) showSource(r);
-  if (book.reviewProgress) {
-    const {reviewCount,total,saved,next} = book.reviewProgress;
-    panel.append(el('p', '买家评论原文 · 已采集 ' + reviewCount + ' 条'));
-    let analysis = total ? '已保存 ' + saved + ' / ' + total + ' 批' : '暂无可分析的评论';
-    if (next && p.flow === 'audit' && !screen.controls) analysis += '，继续时从第 ' + next + ' 批开始';
-    panel.append(el('p', '评论分析 · ' + analysis));
-  }
-  const afterComparison = ['missing','suggestions','keywords','title','selling','points','description','complete'].includes(p.flow);
-  const keywordsReady = ['keywords','title','selling','points','description','complete'].includes(p.flow);
-  const analysisReady = book.reviewProgress?.saved === book.reviewProgress?.total && Boolean(book.reviewProgress);
-  const comparison = afterComparison ? '已完成' : screen.researchPhase==='comparison'?'进行中' : p.flow==='audit' && analysisReady ? '待完成' : '待开始';
-  panel.append(el('p','竞品参数与买家反馈对比 · '+comparison));
-  const questions = supplementQuestions(book);
-  const missingCount = questions.filter(r=>r.confirmed===false).length;
-  panel.append(el('p','本品资料核对 · '+(missingCount ? '可补充 '+missingCount+' 项' : afterComparison?'已完成':'待开始')));
-  const suggestions = cp.find(r=>r.source==='suggestions');
-  if (suggestions) showSource(suggestions);
-  else panel.append(el('p','站内推荐词 · '+(screen.researchPhase==='suggestions'?'采集中':'待开始')));
-  panel.append(el('p','关键词提取 · '+(keywordsReady?'已完成':screen.researchPhase==='keywords'?'进行中':p.flow==='suggestions' && ['done','skipped'].includes(suggestions?.status)?'待继续':'待开始')));
-  const live = el('p','');
-  live.dataset.researchProgress = '';
-  live.hidden = !screen.researchMessage;
-  live.textContent = screen.researchMessage || '';
-  panel.append(live);
-  if (ongoingSupplement || ['collection', 'audit', 'missing', 'suggestions'].includes(p.flow) || !p.flow)
-    btn(panel, '继续调研', () => action('collect'), true);
-  if (step === 1 && p.flow !== 'complete') {
-    const pending = Object.values(translationListings(book)).flat().reduce((n, row) => n + pendingFields(row).length,0);
-    if (pending) {
-      panel.open = true;
-      text(panel, '有 ' + pending + ' 项竞品原文待翻译。');
-      btn(panel, '补译竞品原文', () => action('translate'));
-    }
-    if (p.flow === 'suggestions') panel.open = true;
-  }
-  if (screen.progressOpen!==undefined) panel.open=screen.progressOpen;
-  panel.querySelector('summary').addEventListener('click',()=>{ screen.progressOpen=!panel.open; });
   if (step === 1) {
     renderCompetitors(body, {
       load:() => api(projectPath(projectId) + '/competitors', {cache:'no-store'}),
-      remove:async id => {
-        let receipt;
-        await action('caseRemove',{id,confirmed:true},value => { receipt = value; });
-        return receipt?.id === id;
-      },
       archive:async data => {
         let receipt;
         await action('caseArchiveCompetitor',data,value => { receipt = value; });
@@ -957,49 +883,142 @@ function renderProject() {
       }
     });
   }
-  const draftKey = 'workbench.supplements.' + JSON.stringify([projectId,p.batch]);
-  const drafts = savedTask(draftKey);
-  const edits = {};
-  for (const r of questions) {
-    const draft = drafts[r.id];
-    if (draft && draft.base === (r.value || '') && draft.value !== draft.base) edits[r.id] = draft;
+  const ongoingSupplement = p.flow !== 'complete' && cp.some(r=>r.supplement && r.status==='running');
+  const reviewingResearch = cp.some(r=>r.supplement) && ['audit','missing','suggestions'].includes(p.flow);
+  const resumable = !p.flow || ['collection','audit','missing','suggestions'].includes(p.flow);
+  const needsResume = resumable && !screen.controls;
+  if (p.paused || needsResume || ongoingSupplement || reviewingResearch) panel.open = true;
+  const researchActions = el('div');
+  if (step === 1) side.append(researchActions);
+  if (p.paused) researchActions.append(el('p', '已暂停'));
+  if (resumable && !p.paused) {
+    const note = el('p', '调研尚未完成，当前没有任务运行。可从已保存的进度继续。');
+    note.dataset.resumeNotice = '';
+    note.hidden = !needsResume;
+    researchActions.append(note);
   }
-  function persistDrafts() {
-    if (Object.keys(edits).length) sessionStorage.setItem(draftKey,JSON.stringify(edits));
-    else sessionStorage.removeItem(draftKey);
+  if (reviewingResearch) researchActions.append(el('p',{
+    audit:'补采资料已保存，接下来补译竞品原文并重新比较。',
+    missing:'请核对补采后列出的本品资料缺项。',
+    suggestions:'接下来核对补采后的市场关键词。'
+  }[p.flow]));
+  function progressRow(name, done) {
+    panel.append(el('p', name + ' · ' + (done ? '已完成' : '未完成')));
   }
-  persistDrafts();
-  const answerChanges = () => Object.fromEntries(Object.entries(edits).map(([id,draft])=>[id,draft.value]));
-  if (step === 1 && afterComparison && questions.length) {
+  function showSource(source) {
+    const r = cp.find(row => row.id === p.batch + '-' + source) || cp.find(row => row.source === source && !row.kind);
+    progressRow(sourceNames[source], r?.status === 'done');
+    if (!r) return;
+    if (['suggestions','keywordExtraction'].includes(p.flow) && r.status === 'done' && ['suggestions','mercado','bluewhale','library'].includes(r.source)) {
+      btn(researchActions, '重新采集 ' + sourceNames[r.source], () => action('retry', {source:r.source,restart:true}));
+    }
+    if (p.flow !== 'complete' && ['failed', 'skipped'].includes(r.status)) {
+      if (r.status === 'failed' && r.reason) {
+        const reason = String(r.reason).split(/={3,}\s*logs\s*={3,}|\bCall log:/i, 1)[0].trim();
+        if (reason) researchActions.append(el('p', sourceNames[source] + ' · ' + archiveDisplayMessage(reason,true)));
+      }
+      btn(researchActions, '补采 ' + (sourceNames[r.source] || r.source), () =>
+        action('retry', { source: r.source })
+      );
+      if (r.status === 'failed' && r.page > 0)
+        btn(researchActions, '从第一页重采此来源', () => action('retry', { source: r.source, restart: true }));
+      if (r.status === 'failed')
+        btn(researchActions, '用现有结果继续', () => action('skip', { source: r.source }));
+    }
+  }
+  const collectionSources = ['library','bluewhale','mercado','amazon'];
+  for (const source of collectionSources) showSource(source);
+  const afterComparison = ['missing','suggestions','awaitingSupplement','keywordExtraction','keywords','title','selling','points','description','complete'].includes(p.flow);
+  const keywordsReady = ['keywords','title','selling','points','description','complete'].includes(p.flow);
+  const reviewsCollected = p.flow === 'audit' || afterComparison;
+  const reviews = book.reviewProgress;
+  progressRow('买家评论原文', reviewsCollected);
+  progressRow('评论分析', reviewsCollected && (reviews?.total > 0 ? reviews.saved === reviews.total : afterComparison));
+  progressRow('竞品参数与买家反馈对比', afterComparison);
+  const questions = supplementQuestions(book);
+  const waitingForSupplement = awaitingSupplement(book);
+  const factsChecked = p.supplementConfirmedBatch === p.batch || book.stages.facts?.status === 'confirmed' ||
+    !questions.some(row => row.confirmed === false) || (keywordsReady && !waitingForSupplement);
+  progressRow('本品资料核对', afterComparison && factsChecked);
+  showSource('suggestions');
+  if (ongoingSupplement || ['collection', 'audit', 'missing', 'suggestions'].includes(p.flow) || !p.flow)
+    btn(researchActions, '继续调研', () => action('collect'), true);
+  if (step === 1 && p.flow !== 'complete') {
+    const pending = Object.values(translationListings(book)).flat().reduce((n, row) => n + pendingFields(row).length,0);
+    if (pending) {
+      panel.open = true;
+      text(researchActions, '有 ' + pending + ' 项竞品原文待翻译。');
+      btn(researchActions, '补译竞品原文', () => action('translate'));
+    }
+    if (p.flow === 'suggestions') panel.open = true;
+  }
+  if (screen.progressOpen!==undefined) panel.open=screen.progressOpen;
+  panel.querySelector('summary').addEventListener('click',()=>{ screen.progressOpen=!panel.open; });
+  if (step === 1 && (waitingForSupplement || ((keywordsReady || ['missing','keywordExtraction'].includes(p.flow)) && questions.length))) {
     const s = box(body, '补充本品资料（可选）');
-    const titles = new Set([...rows('竞品分析').map(row=>row.competitor),...rows('官网竞品').map(row=>row.标题)].filter(Boolean));
-    const sortedTitles = [...titles].sort((a,b)=>b.length-a.length);
-    for (const r of questions) {
-      const base = r.value || '';
+    s.classList.add('supplement-panel');
+    const drafts = pendingSupplierReplies(book);
+    const heading = s.querySelector('.panel-heading');
+    const controls = el('div');
+    controls.className = 'actions supplement-actions';
+    heading.append(controls);
+    const pending = [];
+    for (const {number,row:r} of numberedSupplierQuestions(book)) {
+      const question = supplierQuestionLabel({number,row:r});
+      const draft = drafts[r.id];
+      const savedAnswer = String(r.value ?? '').trim();
+      if (!savedAnswer && !draft) pending.push(question);
       const group = el('div');
       group.className = 'supplement-question';
+      group.append(el('p',question));
       s.append(group);
-      const field = input(group,r.field,'textarea',edits[r.id]?.value ?? base);
-      const sources = new Set(), reasons = new Set();
-      for (const line of String(r.evidence || '').split('\n').filter(Boolean)) {
-        const title = sortedTitles.find(name=>line.startsWith(name+' · '));
-        if (title) sources.add(title);
-        reasons.add(title ? line.slice(title.length+3) : line);
+      if (draft || savedAnswer) {
+        text(group,draft?.value ?? savedAnswer);
+        if (draft) {
+          group.append(el('small','待确认 · '+draft.file));
+          btn(group,'移除此条导入回复',()=>action('discardSupplierReply',{questionId:r.id}));
+        } else if (r.supplierSource?.file && r.supplierSource.value===savedAnswer) {
+          group.append(el('small','已确认 · '+r.supplierSource.file));
+        }
       }
-      for (const reason of reasons) field.before(el('small',reason));
-      if (sources.size) {
-        const reference = details(group,'参考竞品（'+sources.size+'）');
-        for (const title of sources) reference.append(el('p',title));
-      }
-      field.addEventListener('input',()=>{
-        if (field.value === base) delete edits[r.id];
-        else edits[r.id] = {base,value:field.value};
-        persistDrafts();
-      });
     }
-    const refreshKeywords = ['missing','keywords'].includes(p.flow) && book.stages.keywords?.status!=='confirmed';
-    btn(confirmationRow(s),refreshKeywords ? '保存补充资料并更新关键词' : '保存补充资料',
-      () => action('supply',{answers:answerChanges()}),true);
+    if (pending.length) copyButton(controls,'复制待补问题',pending.join('\n\n'));
+    if (questions.length) {
+      const file = el('input');
+      file.type = 'file';
+      file.accept = '.docx,.xlsx,.txt';
+      file.hidden = true;
+      file.setAttribute('aria-label','供应商回复文件');
+      controls.append(file);
+      const picker = btn(controls,'导入补充内容',()=>file.click());
+      picker.title = '上传 DOCX、XLSX 或 TXT 文件';
+      file.onchange = () => {
+        const selected = file.files[0];
+        if (!selected) return;
+        const form = new FormData();
+        form.set('file',selected);
+        form.set('expectedRevision',book.revision);
+        file.value = '';
+        return runTask(()=>api(projectPath(projectId)+'/import-supplier-replies',{method:'POST',body:form}),'importSupplierReplies');
+      };
+    } else {
+      s.append(el('p','当前没有待补问题。'));
+    }
+    const receipt = supplierReplies(book);
+    if (receipt) {
+      const conflicts = numberedSupplierQuestions(book).filter(({row})=>receipt.conflicts?.includes(row.id)).map(({number})=>number);
+      const reason = [conflicts.length && '第 '+conflicts.join('、')+' 题的回复有冲突，请核对后重新导入。',
+        receipt.ambiguousNumbers?.length && '回复文件第 '+receipt.ambiguousNumbers.join('、')+' 题的新旧编号指向不同问题，请附上题干或参数名。',
+        !receipt.matched && !conflicts.length && !receipt.ambiguousNumbers?.length && '可在文件中写明问题或对应参数后重新导入。'].filter(Boolean).join('');
+      const note = el('p','《'+receipt.file+'》匹配到 '+receipt.matched+' 项回复。' + reason);
+      note.className = 'supplement-receipt';
+      s.append(note);
+    }
+    if (waitingForSupplement || keywordsReady || p.flow === 'missing') {
+      const refreshKeywords = ['missing','keywords'].includes(p.flow) && book.stages.keywords?.status!=='confirmed';
+      const label = waitingForSupplement ? '确认补充并提取关键词' : refreshKeywords ? '保存补充资料并更新关键词' : '保存补充资料';
+      btn(confirmationRow(s),label,() => action('supply',{confirmSupplement:true}),true);
+    }
   }
   for (const [stage, label] of Object.entries(names)) {
     if (step !== stageIndex[stage]) continue;
@@ -1008,14 +1027,24 @@ function renderProject() {
     const priorConfirmed = !previous || book.stages[previous]?.status === 'confirmed' ||
       (stage === 'points' && Boolean(state && !book.stages.selling));
     if (!state && !priorConfirmed) continue;
-    if (stage === 'keywords' && (!state || reviewingResearch)) continue;
+    if (stage === 'keywords' && (waitingForSupplement || !keywordsReady || !state || reviewingResearch)) {
+      if (p.flow === 'keywordExtraction') {
+        const extracting = box(body, screen.controls ? '关键词 · 提取中' : '关键词 · 待提取');
+        if (!screen.controls) btn(confirmationRow(extracting),'继续提取关键词',() => action('supply'),true);
+      } else {
+        box(body,'关键词 · 先完成补充');
+      }
+      continue;
+    }
     const s = box(
       body,
       label + ({ review: ' · 待复核', confirmed: ' · 已确认', draft: ' · 待确认' }[state?.status] || '')
     );
     const row = rows(sheetNames[stage]).find((r) => r.id === 'current');
     if (stage === 'keywords') {
-      const kw = rows(sheetNames[stage]).filter(r => r.batch === p.batch && !r.superseded && r.term);
+      const identifiers = identifierTerms(book);
+      const kw = rows(sheetNames[stage]).filter(r => r.batch === p.batch && !r.superseded && r.term && !keywordHasIdentifier(r,identifiers))
+        .map(row => normalizeMarketingKeyword(reviewedKeyword(row)));
       const tags = el('ul');
       tags.className = 'tags title-keywords';
       s.append(tags);
@@ -1025,29 +1054,59 @@ function renderProject() {
       extra.setAttribute('autocorrect','off');
       extra.setAttribute('autocapitalize','none');
       const glosses = new Map(kw.map(r => [r.term, r.zh]));
-      let chosen = new Set(kw.filter(r => r.active !== false).map(r => r.term));
+      const byTerm = new Map(kw.map(row=>[row.term,row]));
+      const draftKey = 'workbench.keywords.' + book.id;
+      const saved = savedTask(draftKey);
+      const draft = saved.revision===book.revision && saved.batch===p.batch ? saved : null;
+      for (const term of draft?.added || []) if (!keywordHasIdentifier({term},identifiers)) glosses.set(term,'');
+      extra.value = draft?.input || '';
+      let chosen = new Set((draft?.chosen || kw.filter(keywordCandidateChecked).map(row=>row.term)).filter(term=>glosses.has(term)));
+      const keepDraft = () => sessionStorage.setItem(draftKey,JSON.stringify({revision:book.revision,batch:p.batch,
+        chosen:[...chosen],added:[...glosses.keys()].filter(term=>!byTerm.has(term)),input:extra.value}));
+      extra.addEventListener('input',()=>{ extra.setCustomValidity(''); keepDraft(); });
+      if (kw.length) tags.before(el('p','有依据的词已勾选。勾选其余候选词即表示你已核实，可随时取消选择。'));
       function showTerms() {
         const forms = keywordRepresentatives([...glosses.keys()], p.market);
         chosen = new Set([...chosen].map(term => forms.get(term)));
         tags.replaceChildren();
-        for (const term of new Set(forms.values())) {
+        const reviewGroup = term => {
+          const row = byTerm.get(term);
+          return row?.userVerification || ['待核实','不适用'].includes(row?.fit) ? 1 : 0;
+        };
+        const ordered = [...new Set(forms.values())].sort((a,b)=>reviewGroup(a)-reviewGroup(b));
+        for (const term of ordered) {
           const item = el('li');
+          const record = byTerm.get(term);
           const chip = btn(item, [term, glosses.get(term)].filter(Boolean).join('，'), () => {
             if (chosen.has(term)) chosen.delete(term);
             else chosen.add(term);
+            keepDraft();
             chip.setAttribute('aria-pressed', String(chosen.has(term)));
           });
+          if (record?.fit === '不适用') {
+            chosen.delete(term);
+            chip.disabled = true;
+            chip.textContent += ' · ' + record.fit;
+            chip.title = record.reason || record.fit;
+          }
           chip.setAttribute('aria-pressed', String(chosen.has(term)));
           tags.append(item);
         }
       }
       function addExtra() {
         const term = extra.value.trim();
-        if (!term) return;
+        if (!term) return true;
+        if (keywordHasIdentifier({term},identifiers)) {
+          extra.setCustomValidity('关键词不能包含品牌或型号。');
+          extra.reportValidity();
+          return false;
+        }
         if (!glosses.has(term)) glosses.set(term, '');
         chosen.add(term);
         extra.value = '';
         showTerms();
+        keepDraft();
+        return true;
       }
       extra.addEventListener('keydown', event => {
         if (event.key === 'Enter' && !event.isComposing) {
@@ -1056,20 +1115,24 @@ function renderProject() {
         }
       });
       showTerms();
+      const keywordSelection = () => ({
+        stage, terms:[...chosen], verifiedTerms:[...chosen].filter(term => byTerm.get(term)?.fit === '待核实')
+      });
       const titleCases = caseChoice(s,'title');
       const needsTitle = !rows(sheetNames.title).some(r => r.id === 'current' && r.text);
       const controls = confirmationRow(s);
+      btn(controls,'重新分析并勾选可用词',()=>action('supply',{reanalyzeKeywords:true}));
       if (state?.reviewRefs?.includes('定稿前补采') && !needsTitle)
         btn(controls, '确认关键词并沿用已有标题', () => {
-          addExtra();
-          return action('confirm', { stage, terms: [...chosen], answers:answerChanges() });
+          if (!addExtra()) return;
+          return action('confirm', keywordSelection());
         },true);
       btn(
         controls,
         needsTitle ? '确认关键词并生成标题' : '确认关键词并重新生成标题',
         () => {
-          addExtra();
-          return action('confirm', { stage, terms: [...chosen], answers:answerChanges(), generateTitle: true, ...titleCases() });
+          if (!addExtra()) return;
+          return action('confirm', { ...keywordSelection(), generateTitle: true, ...titleCases() });
         },
         true
       );
@@ -1080,53 +1143,78 @@ function renderProject() {
         s.append(el('p', '请先确认' + names[previous] + '。'));
         continue;
       }
-      const allSelling = rows(sheetNames.selling)
-        .filter(r => (!r.batch || r.batch === p.batch) && !r.retired && r.point)
+      const storedSelling = rows(sheetNames.selling).filter(r => !r.superseded && (!r.batch || r.batch === p.batch));
+      const allSelling = sellingOptions(storedSelling,rows('本品资料'))
         .sort((a, b) => (Number(a.rank) || Infinity) - (Number(b.rank) || Infinity));
-      if (!allSelling.length) s.append(el('p', '尚未提取本批候选卖点。'));
+      if (!allSelling.length) s.append(el('p', p.sellingContext ? '现有资料还没有可采用的卖点，可在第二步补充本品资料。' : '尚未提取本批候选卖点。'));
       const tags = el('ul');
       tags.className = 'tags title-keywords selling-candidates';
-      s.append(tags);
+      const pending = el('ul');
+      pending.className = tags.className;
+      tags.setAttribute('aria-label','已勾选卖点');
+      pending.setAttribute('aria-label','未勾选卖点');
+      const selectedHeading = el('h4','已勾选');
+      const pendingHeading = el('h4','未勾选');
+      s.append(selectedHeading,tags,pendingHeading,pending);
       const extra = input(s, '另外添加卖点');
       extra.maxLength = 1000;
-      const added = new Map();
-      if (allSelling.length) tags.before(el('p','可写卖点已默认勾选，可取消。待核实项默认不选，勾选表示确认「是」。'));
-      const chosen = new Set(allSelling.filter(sellingCandidateChecked).map(r => r.id));
+      const draftKey='workbench.selling.'+book.id;
+      const saved=savedTask(draftKey);
+      const draft=saved.revision===book.revision && saved.batch===p.batch ? saved : null;
+      const added = new Map((draft?.added || []).filter(([,row]) => !containsSellingAside(row.point)));
+      extra.value=draft?.input || '';
+      if (allSelling.length) selectedHeading.before(el('p','新提取的卖点默认全部勾选，点击可取消。'));
+      const chosen = new Set(draft?.chosen || allSelling.filter(sellingCandidateChecked).map(r => r.id));
       const pointKey = value => value.trim().normalize('NFKC').replace(/\s+/gu, ' ').toLowerCase();
-      function showCandidates() {
+      const keepDraft=()=>sessionStorage.setItem(draftKey,JSON.stringify({revision:book.revision,batch:p.batch,
+        chosen:[...chosen],added:[...added],input:extra.value}));
+      extra.addEventListener('input',()=>{ extra.setCustomValidity(''); keepDraft(); });
+      function showCandidates(focusId) {
         tags.replaceChildren();
+        pending.replaceChildren();
+        let focusedChip;
         for (const candidate of [...allSelling, ...added.values()]) {
           const item = el('li');
-          const label = sellingCandidateLabel(candidate);
+          const label = sellingCopyText(candidate.point);
           const chip = btn(item, label, () => {
             if (chosen.has(candidate.id)) chosen.delete(candidate.id);
             else chosen.add(candidate.id);
-            chip.setAttribute('aria-pressed', String(chosen.has(candidate.id)));
+            keepDraft();
+            showCandidates(candidate.id);
           });
           chip.setAttribute('aria-pressed', String(chosen.has(candidate.id)));
           const tip = [
             candidate.decisionStage && '决策环节：' + candidate.decisionStage,
-            candidate.feature && '解决方案：' + candidate.feature,
-            candidate.painpoint && '痛点/痒点：' + candidate.painpoint,
-            candidate.proof && '本品证据：' + candidate.proof,
-            candidate.status === '待核实' && candidate.reason
+            candidate.feature && '解决方案：' + sellingCopyText(candidate.feature),
+            candidate.proof && '本品证据：' + (candidate.factQuotes?.map(q=>[q.supplierQuestion,q.quote].filter(Boolean).join(' ')).join('\n') || candidate.proof)
           ].filter(Boolean).join('\n');
           if (tip) chip.title = tip;
-          tags.append(item);
+          (chosen.has(candidate.id) ? tags : pending).append(item);
+          if (candidate.id===focusId) focusedChip=chip;
         }
+        tags.hidden = selectedHeading.hidden = !tags.childElementCount;
+        pending.hidden = pendingHeading.hidden = !pending.childElementCount;
+        focusedChip?.focus({preventScroll:true});
       }
       function addExtra() {
         const point = extra.value.trim();
-        if (!point) return;
+        if (!point) return true;
+        if (containsSellingAside(point)) {
+          extra.setCustomValidity('请直接写产品功能或使用效果，去掉括号和购前提醒。');
+          extra.reportValidity();
+          return false;
+        }
         const key = pointKey(point);
         let candidate = allSelling.find(row => pointKey(row.point) === key) || added.get(key);
         if (!candidate) {
-          candidate = { id: Symbol(), point };
+          candidate = { id:'draft/'+key, point };
           added.set(key, candidate);
         }
         chosen.add(candidate.id);
         extra.value = '';
+        keepDraft();
         showCandidates();
+        return true;
       }
       extra.addEventListener('keydown', event => {
         if (event.key === 'Enter' && !event.isComposing) {
@@ -1135,13 +1223,13 @@ function renderProject() {
         }
       });
       showCandidates();
-      if (!allSelling.length)
+      if (!allSelling.length || storedSelling.some(r => !r.retired && [r.point,r.feature,r.benefit].some(containsSellingAside)))
         btn(confirmationRow(s), '提取候选卖点', () => action('write', { stage: 'selling' }), true);
       const pointCases = caseChoice(s,'points');
       const needsPoints = !rows(sheetNames.points).some(r => r.id === 'current' && r.text);
       const controls = confirmationRow(s);
       const confirmCandidates = generatePoints => {
-        addExtra();
+        if (!addExtra()) return;
         return action('confirm', {
           stage, candidateIds: allSelling.filter(row => chosen.has(row.id)).map(row => row.id),
           additionalPoints: [...added.values()].filter(row => chosen.has(row.id)).map(row => row.point),
@@ -1181,7 +1269,7 @@ function renderProject() {
     btn(
       writeActions,
       row?.text ? '优化' + label : '生成' + label,
-      () => action('write', { stage, feedback: fb.value, ...(stage==='title' && {answers:answerChanges()}), ...writeCases() }),
+      () => action('write', { stage, feedback: fb.value, ...writeCases() }),
       !row?.text
     );
     if (row) {

@@ -1,4 +1,5 @@
 操作	项目位置	Skill
-查看本品与竞品的参数差异	竞品分析	competitor-analysis
+寻找会改变购买选择的使用场景	场景（场景中文、外文、平台、来源链接、来源类型；竞品和社媒各最多 15 条）	social-scenes
+按同一使用场景比较本品与竞品	竞品分析	competitor-analysis
 核对买家原话和评论主题	评论原文、评论分析	review-analysis
 查看五点描述的各版文案和优化提示词	生成链接内容	workflow

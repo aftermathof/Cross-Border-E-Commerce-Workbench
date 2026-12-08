@@ -46,7 +46,7 @@ test('从库调入的本品和竞品只核对现有案例，重放、出库和�
     assert.deepEqual(await archive(page.id),expected);
   }
   pool.length = 0;
-  await assert.rejects(archive('legacy'),/已从品类库移除/);
+  await assert.rejects(archive('legacy'),/请选择需要入库的栏目/);
   failure = '品类库暂不可用';
   await assert.rejects(archive('us'),/暂不可用/);
 });
@@ -66,4 +66,38 @@ test('同款优先采用独立采集页，与同日或缺失的时间、行序�
       }});
     }
   }
+});
+
+test('已出库的历史竞品栏目可从可核实的项目原文重新入库', async () => {
+  const row = {id:'legacy',来源:'品类案例库',案例ID:'mercadolibre:MLB222',平台:'美客多',站点:'BR',商品ID:'MLB222',
+    标题:'Secador',链接:'https://produto.mercadolivre.com.br/MLB-222',页面要点:['Ar frio']};
+  const book = {project:{batch:'b',market:'BR',categoryId:'MLB1'},sheets:{官网竞品:[row]}};
+  const calls = [];
+  const result = await archiveCompetitor({book,data:{batch:'b',rowId:'legacy',stage:'bullets',operation:'archive'},save:async () => book,
+    cases:async (action,payload) => {
+      calls.push(action);
+      if (action === 'list') return {cases:[]};
+      assert.deepEqual(payload.bullets,['Ar frio']);
+      assert.equal(payload.title,undefined);
+      assert.equal(payload.onlyIfAbsent,true);
+      return {id:row.案例ID,archivedStages:['bullets']};
+    }});
+  assert.equal(result.id,row.案例ID);
+  assert.deepEqual(calls,['list','archiveCompetitor']);
+});
+
+test('同目录同规格的两条报价仅显示一个竞品，区分变体与同名商品', () => {
+  const row = (id,catalog,selected=[],suffix='') => ({
+    id,batch:'batch',平台:'美客多',站点:'BR',商品ID:id,标题:'NLR 020',
+    链接:'https://www.mercadolivre.com.br/nivel/p/'+catalog+'?pdp_filters=item_id:'+id+suffix,
+    所选规格:selected,价格:id==='MLB4796396999'?237:255,币种:'BRL'
+  });
+  const rows = [row('MLB4796396999','MLB23911124'),row('MLB4695455397','MLB23911124',[],'&matt_tool=111008621'),
+    row('MLB333','MLB23911124',['kit com tripé']),row('MLB444','MLB222'),
+    row('MLB555','MLB23911124',[],'&variation_id=12')];
+  const book = {project:{batch:'batch',market:'BR',categoryId:'MLB188786'},sheets:{官网竞品:rows}};
+  const entries = competitorReferences(book);
+  assert.deepEqual(entries.map(e=>e.row.id),['MLB4796396999','MLB333','MLB444','MLB555']);
+  assert.equal(entries[0].row.价格,237);
+  assert.equal(entries[0].row.链接,rows[0].链接);
 });

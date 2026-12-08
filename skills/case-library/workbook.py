@@ -1,6 +1,6 @@
 """Case workbook storage for lib/case-library.js. JSON on stdin and stdout."""
+import base64
 import hashlib
-import io
 import json
 import os
 import re
@@ -13,15 +13,28 @@ from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
 from openpyxl import Workbook, load_workbook
-from openpyxl.drawing.image import Image as SheetImage
-from openpyxl.worksheet.cell_range import CellRange
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "excel-generation"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
 from project_workbook import Problem, category, retry_sharing
 from workbook_style import style_sheet
-from category_rules import product_key, read_legacy_rules, rule_action, rules_in, rules_need_migration, write_rules
-from case_tables import METHODS, RULES, methods_in, methods_need_migration, upsert_method, write_methods
+from workbook_images import validate_image
+from case_pictures import PICTURES, gallery_images, detach_pictures, is_gallery, legacy_pictures, remember, write_gallery
+from case_records import RECORD, STORE, delete_columns, hidden_columns, is_store, record_text, save_records, set_record
+from project_views import listing_key
+from case_tables import METHODS, STAGES, method_record_column, methods_in, methods_need_migration, migrate_methods, upsert_method, write_methods
+
+LEGACY_RULES = "写作规则"
+
+
+def product_key(case):
+    """Use the selected offer on catalog links. Unpublished products keep their project identity."""
+    if case.get("url") or case.get("productId") != case.get("projectId"):
+        identity = listing_key("案例", case)
+        if isinstance(identity, str):
+            return case["platform"] + ":" + identity.rsplit(":", 1)[-1].upper()
+    return case["id"]
+
 
 MARKETS = {"br": "巴西", "mx": "墨西哥"}
 
@@ -79,7 +92,7 @@ def write_atomic(path, save):
 def clean_name(name):
     clean = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", name).strip(" .")[:100].rstrip(" .")
     ensure(clean, "品类名无法用作 Excel 文件名")
-    if re.match(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", clean, re.I) or clean == RULES:
+    if re.match(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", clean, re.I) or clean == LEGACY_RULES:
         clean = "_" + clean
     return clean
 
@@ -98,7 +111,7 @@ def market_workbooks(directory):
         if not path.name.startswith(("~$", ".case-")):
             yield path
     for path in directory.glob("*/*.xlsx"):
-        if path.stem == path.parent.name and path.parent.name != RULES:
+        if path.stem == path.parent.name and path.parent.name != LEGACY_RULES:
             yield path
 
 
@@ -152,8 +165,19 @@ def workbook_path(p, market, category_id, create=False):
     legacy = [path for path, value in discovered.items() if path.parent == directory and
               value is None and path.name.startswith(category_id + "_")]
     ensure(len(legacy) <= 1, "同一末级类目有多个旧版工作簿，请核对案例库目录")
-    old_rules = directory / RULES / (category_id + ".xlsx")
-    sources = [*legacy, *([old_rules] if old_rules.is_file() else [])]
+    old_rules = directory / LEGACY_RULES / (category_id + ".xlsx")
+    # Standalone rules in older libraries contain no product or method data.
+    if old_rules.is_file():
+        check_writable(old_rules)
+        retired = load_workbook(old_rules, read_only=True)
+        try:
+            ensure(LEGACY_RULES in retired.sheetnames and set(retired.sheetnames) <= {LEGACY_RULES, "记录"},
+                   "旧规则文件含其他工作表，请核对案例库目录")
+        finally:
+            retired.close()
+        old_rules.unlink()
+        remove_empty_legacy_directory(old_rules.parent)
+    sources = legacy
     if not (existing or sources or create):
         return None
 
@@ -184,26 +208,21 @@ def workbook_path(p, market, category_id, create=False):
     elif not existing and sources:
         book = load_workbook(legacy[0]) if legacy else new_book()
         try:
-            for sheet in list(book.worksheets):
+            for sheet in [s for s in book.worksheets if not is_store(s)]:
                 case = data_in_sheet(sheet)
                 ensure(case["market"] == market and case["categoryId"] == category_id, "旧案例所属市场或类目不符")
                 if case["kind"] == "own":
-                    images = [im._data() for im in sorted(sheet._images, key=lambda im: im.anchor._from.row)]
-                    ensure(len(images) == len(case["images"]), "旧版自家案例中的图片数量与快照不符")
-                    replace_product(book, sheet, case, images)
-                elif sheet.title in (RULES, METHODS):
+                    detach_pictures(sheet, case)
+                    replace_product(book, sheet, case)
+                elif sheet.title in (LEGACY_RULES, METHODS):
                     sheet.title = name_sheet(book, case)
             write_methods(book, [])
-            if old_rules.is_file():
-                write_rules(book, read_legacy_rules(old_rules))
             book.properties.version = " ".join(fingerprints)
             save_category(book, path, market, category_id)
         finally:
             book.close()
     for source in sources:
         source.unlink()
-    if old_rules in sources:
-        remove_empty_legacy_directory(old_rules.parent)
     return path
 
 
@@ -211,56 +230,64 @@ def save_category(book, path, market, category_id):
     path.parent.mkdir(parents=True, exist_ok=True)
     check_writable(path)
     book.properties.identifier = "Workbench/" + market + "/" + category_id
+    if LEGACY_RULES in book.sheetnames:
+        del book[LEGACY_RULES]
     if METHODS not in book.sheetnames or methods_need_migration(book):
-        write_methods(book, methods_in(book))
+        migrate_methods(book)
+    migrate_columns(book)
+    sync_pictures(book)
+    save_records(book)
     write_atomic(path, book.save)
 
 
-def migrate_rules(path):
-    book = load_workbook(path, read_only=True)
-    try:
-        if not rules_need_migration(book):
-            return False
-    finally:
-        book.close()
-    check_writable(path)
+def migrate_columns(book):
+    changed = False
+    for sheet in book.worksheets:
+        if is_store(sheet) or is_gallery(sheet):
+            continue
+        drop = hidden_columns(sheet)
+        if sheet.title == METHODS:
+            column = method_record_column(sheet)
+        else:
+            column = 3
+        if RECORD not in sheet.defined_names and not hasattr(sheet, "_pending_snapshot"):
+            raw = record_text(sheet, column)
+            json.loads(raw)  # Validate every legacy record before replacing its source file.
+            sheet._pending_snapshot = raw
+            drop.add(column)
+        if drop:
+            delete_columns(sheet, drop)
+            changed = True
+    return changed
+
+
+def migrate_layout(path):
     book = load_workbook(path)
     try:
-        # Validate all hidden chunks before moving them. Preserve the existing visible cells and styles.
-        rules_in(book)
-        sheet = book[RULES]
-        sheet.delete_cols(6)
-        hidden = sheet.column_dimensions["G"]
-        del sheet.column_dimensions["G"]
-        sheet.column_dimensions["F"] = hidden
-        hidden.index = "F"
-        hidden.min = hidden.max = 6
-        hidden.hidden = True
-        if sheet.auto_filter.ref:
-            area = CellRange(sheet.auto_filter.ref)
-            if area.max_col == 6:
-                area.max_col = 5
-                sheet.auto_filter.ref = str(area)
-                sheet.auto_filter.filterColumn = [f for f in sheet.auto_filter.filterColumn if f.colId != 5]
-        write_atomic(path, book.save)
-        return True
+        removed = LEGACY_RULES in book.sheetnames
+        if removed:
+            del book[LEGACY_RULES]
+        changed = migrate_columns(book)
+        moved = sync_pictures(book)
+        if removed or changed or moved or any(is_store(s) for s in book):
+            check_writable(path)
+            if METHODS not in book.sheetnames:
+                write_methods(book, [])
+            save_records(book)
+            write_atomic(path, book.save)
+            return True
+        return False
     finally:
         book.close()
 
 
 def data_in_sheet(sheet):
-    # Each product owns one worksheet, including its machine-readable reference data.
-    # Column C is hidden. Chunks also preserve original text beyond one Excel cell.
-    chunks = []
-    for (value,) in sheet.iter_rows(min_col=3, max_col=3, values_only=True):
-        if value is None:
-            break
-        chunks.append(value)
-    ensure(chunks, "案例工作表缺少商品数据：" + sheet.title)
-    case = json.loads("".join(chunks))
+    raw = record_text(sheet, 3)
+    ensure(raw, "案例工作表缺少商品数据：" + sheet.title)
+    case = json.loads(raw)
     # Legacy workbooks can carry an unlabeled price without currency or evidence.
     if "priceStatus" not in case:
-        case.update(price=None, priceStatus="折后价待核实", priceSource="", priceCurrency="", priceUrl=case["url"])
+        case.update(price=None, priceStatus="价格待核实", priceSource="", priceCurrency="", priceUrl=case["url"])
     return case
 
 
@@ -308,7 +335,7 @@ def matching_entries(book, case):
 
 
 def product_sheets(book):
-    return [sheet for sheet in book.worksheets if sheet.title not in (RULES, METHODS)]
+    return [sheet for sheet in book.worksheets if sheet.title not in (LEGACY_RULES, METHODS) and not is_store(sheet) and not is_gallery(sheet)]
 
 
 @contextmanager
@@ -322,11 +349,11 @@ def library(p, market):
 
 
 def name_sheet(book, case):
-    title = re.sub(r"[\\/*?:\[\]\x00-\x1f]", " ", case["title"]).strip(" '")
+    title = re.sub(r"[\\/*?:\[\]\x00-\x1f]", " ", case.get("title") or case["productId"]).strip(" '")
     base = title[:31].rstrip(" '") or "商品"
     if base.casefold() == "history":
         base = "商品 " + base
-    names = {n.casefold() for n in [*book.sheetnames, RULES, METHODS]}
+    names = {n.casefold() for n in [*book.sheetnames, LEGACY_RULES, METHODS, STORE, PICTURES]}
     name = base
     seq = 2
     while name.casefold() in names:
@@ -342,11 +369,21 @@ def put(cell, value):
         cell.data_type = "s"  # Preserve leading '=' in quoted page text as ordinary text.
 
 
-def render(book, case, images, sheet_name=None, index=None):
+def sync_pictures(book):
+    moved = False
+    cases = []
+    for sheet in product_sheets(book):
+        case = data_in_sheet(sheet)
+        if detach_pictures(sheet, case):
+            moved = True
+        cases.append(case)
+    return write_gallery(book, cases) or moved
+
+
+def render(book, case, sheet_name=None, index=None):
     sheet = book.create_sheet(sheet_name or name_sheet(book, case), index)
     sheet.sheet_view.showGridLines = False
     sheet.freeze_panes = "B2"
-    sheet.column_dimensions["C"].hidden = True
     cursor = 1
     header_rows = []
 
@@ -371,42 +408,40 @@ def render(book, case, images, sheet_name=None, index=None):
         add("末级类目", " / ".join(filter(None, (case.get("localName"), case["categoryName"]))))
         row = add("在售链接", case["url"])
         sheet.cell(row, 2).hyperlink = case["url"]
-        add("实际价格", f'{case["price"]} {case["priceCurrency"]}' if case.get("price") is not None else "折后价待核实")
-        add("标题", case["title"])
-        add("五点描述", "\n".join(f"{i}. {line}" for i, line in enumerate(case["bullets"], 1)) or "未采到页面要点")
-        if case["platform"] != "amazon-us":
+        add("价格", f'{case["price"]} {case["priceCurrency"]}' if case.get("price") is not None else "价格待核实")
+        if "title" in case:
+            add("标题", case["title"])
+        if "bullets" in case:
+            add("五点描述", "\n".join(f"{i}. {line}" for i, line in enumerate(case["bullets"], 1)) or "未采到页面要点")
+        if case["platform"] != "amazon-us" and "description" in case:
             add("详细描述", case["description"] or "未采到详细描述")
         if case.get("selectedVariants"):
             add("所选规格", "\n".join(case["selectedVariants"]))
     else:
         add("适用市场", MARKETS[case["market"]], True)
         add("末级类目", " / ".join(filter(None, (case.get("localName"), case["categoryName"]))))
-        add("价格", f'{case["price"]} {case["priceCurrency"]}' if case.get("price") is not None else "折后价待核实")
-        add("标题", case["title"])
-        add("五点描述", "\n".join(case["bullets"]) or case.get("gaps", {}).get("bullets", ""))
-        add("详细描述", case["description"] or case.get("gaps", {}).get("description", ""))
+        add("价格", f'{case["price"]} {case["priceCurrency"]}' if case.get("price") is not None else "价格待核实")
+        if "title" in case:
+            add("标题", case["title"])
+        if "bullets" in case:
+            add("五点描述", "\n".join(case["bullets"]) or case.get("gaps", {}).get("bullets", ""))
+        if "description" in case:
+            add("详细描述", case["description"] or case.get("gaps", {}).get("description", ""))
         row = add("在售链接", case["url"])
         if case["url"]:
             sheet.cell(row, 2).hyperlink = case["url"]
-        for i, (item, raw) in enumerate(zip(case["images"], images), 1):
-            row = add(("主图／轮播图 " if item["role"] == "gallery" else "详情图 ") + str(i), item.get("caption", ""))
-            picture = SheetImage(io.BytesIO(raw))
-            sheet.add_image(picture, "B" + str(row))
-            sheet.row_dimensions[row].height = max(24, picture.height * .75 + 5)
-    raw = pack(case)
-    for i, start in enumerate(range(0, len(raw), 12000), 1):
-        put(sheet.cell(i, 3), raw[start:start + 12000])
+    set_record(sheet, case)
     style_sheet(sheet, widths={"A": 24, "B": 64}, header_rows=tuple(header_rows), preserve_row_heights=True)
     return sheet
 
 
-def replace_product(book, sheet, case, images):
+def replace_product(book, sheet, case):
     index = book.index(sheet)
     name = sheet.title
     book.remove(sheet)
-    if name in (RULES, METHODS):
+    if name in (LEGACY_RULES, METHODS):
         name = name_sheet(book, case)
-    return render(book, case, images, name, index)
+    return render(book, case, name, index)
 
 
 def new_book():
@@ -415,17 +450,57 @@ def new_book():
     return book
 
 
+def section_source(case):
+    return {key:case[key] for key in ("kind","versionId","projectUid","projectId","projectRevision") if key in case}
+
+
+def stored_sections(case):
+    return [key for key in STAGES if case.get(key) and (key != "description" or case.get("platform") != "amazon-us")]
+
+
+def merge_section(case, previous, stage):
+    prior = previous or {}
+    sources = prior.get("sectionSources", {key:section_source(prior) for key in STAGES if prior.get(key)})
+    prior_source = sources.get(stage, {})
+    source = {**section_source(case), "archiveStage":stage}
+    if (source.get("versionId") and source["versionId"] == prior_source.get("versionId") and
+            (source.get("projectUid") or source.get("projectId")) == (prior_source.get("projectUid") or prior_source.get("projectId"))):
+        source = prior_source
+    case["sectionSources"] = {**sources, stage:source}
+    case["archivedStages"] = [key for key in STAGES if key in case["sectionSources"]]
+    for key in STAGES:
+        if key != stage and key in prior:
+            case[key] = prior[key]
+    case["gaps"] = {key:value for key,value in prior.get("gaps", {}).items() if key != stage}
+    for point in prior.get("points", []):
+        other_stages = [key for key in point["stages"] if key != stage]
+        if other_stages:
+            case["points"].append({**point,"stages":other_stages})
+    ignored = {"archivedAt","confirmedAt","ownRevisions","projectRevision","versionId","aliases"}
+    return previous is not None and ({k:v for k,v in case.items() if k not in ignored} ==
+                                     {k:v for k,v in prior.items() if k not in ignored})
+
+
 def append_case(p, case):
     path = workbook_path({**p, **case}, case["market"], case["categoryId"], create=True)
     path.parent.mkdir(parents=True, exist_ok=True)
     check_writable(path)
     book = load_workbook(path) if path.exists() else new_book()
     try:
+        migrate_columns(book)
+        moved = bool(book.worksheets) and sync_pictures(book)
         own = case["kind"] == "own"
+        stage = p.get("stage")
         matches = matching_entries(book, case)
         sheet, previous = latest_case(matches) if matches else (None, None)
+        if previous and stage and p.get("onlyIfAbsent") and stage in stored_sections(previous):
+            if moved:
+                save_category(book, path, case["market"], case["categoryId"])
+            return {"id":previous["id"], "sheet":sheet.title, "workbookPath":str(path), "duplicate":True,
+                    "stage":stage, "archivedStages":stored_sections(previous)}
         duplicate = False
         revisions = {}
+        prior = None
         if previous:
             aliases = {case["id"]}
             for _, saved in matches:
@@ -437,40 +512,66 @@ def append_case(p, case):
             aliases.discard(case["id"])
             if aliases:
                 case["aliases"] = sorted(aliases)
+            if previous.get("archivedImages"):
+                case["archivedImages"] = previous["archivedImages"]
+            legacy = legacy_pictures(previous)
+            if legacy:
+                case["legacyPictureDigests"] = previous["legacyPictureDigests"]
+                if case["kind"] == "own":
+                    case["images"] = legacy
+                else:
+                    case["legacyPictures"] = legacy
             if own and not case["url"] and product_key(previous).startswith("mercadolibre:"):
                 case["productId"] = product_key(previous).split(":")[-1]
             if own:
                 project = case.get("projectUid") or case["projectId"]
                 prior = revisions.get(project)
                 duplicate = previous.get("versionId") == case["versionId"] and project == (previous.get("projectUid") or previous.get("projectId"))
-                ensure(not prior or case["projectRevision"] > prior[0] or
-                       (case["projectRevision"] == prior[0] and case["versionId"] == prior[1]), "该项目已有更新的入库请求，请刷新后核对")
             elif previous["kind"] == "competitor":
                 ignored = {"archivedAt", "aliases", "ownRevisions"}
                 duplicate = {k:v for k,v in case.items() if k not in ignored} == {k:v for k,v in previous.items() if k not in ignored}
         if revisions:
             case["ownRevisions"] = revisions
+        if stage:
+            duplicate = merge_section(case, previous, stage)
+            if not own and p.get("onlyIfAbsent") and previous and previous["kind"] == "own":
+                # A competitor excerpt can fill a missing column on a shared product.
+                # Its price, identity and final-listing receipt still belong to the own listing.
+                case = {**previous, **{key:case[key] for key in
+                        (stage,"archivedStages","sectionSources","gaps","points","aliases") if key in case}}
+        if own and prior and case["projectRevision"] <= prior[0]:
+            same = case["projectRevision"] == prior[0] and case["versionId"] == prior[1]
+            if stage and case["projectRevision"] == prior[0] and "sectionSources" in previous:
+                source = previous["sectionSources"].get(stage, {})
+                same = ((source.get("projectUid") or source.get("projectId")) != project or
+                        source.get("projectRevision") != prior[0] or source.get("versionId") == case["versionId"])
+            ensure(same or (stage and duplicate), "该项目已有更新的入库请求，请刷新后核对")
         upgrade_own_layout = own and duplicate and sheet["A1"].value == "末级类目" and sheet["A2"].value == "实际折后价"
         if not duplicate or len(matches) > 1 or upgrade_own_layout:
             if upgrade_own_layout:
                 case = previous
-            data = []
-            if previous and own and previous["kind"] == "own" and previous.get("images"):
-                case["images"] = previous["images"]
-                data = [im._data() for im in sorted(sheet._images, key=lambda im: im.anchor._from.row)]
-                ensure(len(data) == len(case["images"]), "本品历史图片数量与快照不符")
             if sheet is None:
                 index = book.sheetnames.index(METHODS) if METHODS in book.sheetnames else None
-                sheet = render(book, case, data, index=index)
+                sheet = render(book, case, index=index)
             else:
-                sheet = replace_product(book, sheet, case, data)
+                sheet = replace_product(book, sheet, case)
                 for extra, _ in matches:
                     if extra in book.worksheets:
                         book.remove(extra)
             save_category(book, path, case["market"], case["categoryId"])
+        elif moved:
+            save_category(book, path, case["market"], case["categoryId"])
+        receipt = previous if duplicate else case
+        if stage and own:
+            # The project receipt is immutable evidence for exactly the selected column.
+            receipt = {k:v for k,v in case.items() if k not in (*STAGES, "archivedStages", "sectionSources", "ownRevisions")}
+            receipt.update({stage:case[stage], "archiveStage":stage, **case["sectionSources"][stage]})
+            receipt["points"] = [point for point in case["points"] if stage in point["stages"]]
+            receipt["gaps"] = {key:value for key,value in case["gaps"].items() if key == stage}
         return {"id": case["id"], "duplicate": duplicate, "workbookPath": str(path), "sheet": sheet.title,
+                **({"archivedStages":case["archivedStages"], "stage":stage} if stage else {}),
                 **({"versionId": case["versionId"], "updated": previous is not None and not duplicate,
-                    "case": previous if duplicate else case} if own else {})}
+                    "case": receipt} if own else {})}
     finally:
         book.close()
 
@@ -480,8 +581,84 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest() if hasattr(hashlib, "file_digest") else hashlib.sha256(f.read()).hexdigest()
 
 
+def case_image_action(action, p):
+    product = p["snapshot"]
+    market, category = product["market"], product["categoryId"]
+    write = action == "setCaseImage"
+    present = p.get("present", False)
+    path = workbook_path({**p, **product}, market, category, create=write and present)
+    book = load_workbook(path, read_only=not write) if path and path.exists() else new_book()
+    try:
+        moved = False
+        if write:
+            migrate_columns(book)
+            moved = bool(book.worksheets) and sync_pictures(book)
+        matches = matching_entries(book, product)
+        sheet, case = latest_case(matches) if matches else (None, product)
+        stored = case.get("archivedImages", [])
+        result = {"id":case["id"], "workbookPath":str(path) if path else None,
+                  "sheet":sheet.title if sheet else None, "archivedImages":stored}
+        if not write:
+            return result
+        key = p["imageKey"]
+        index = next((i for i, item in enumerate(stored) if item["key"] == key), None)
+        result.update(imageKey=key, present=present)
+        if present:
+            raw = base64.b64decode(p["imageData"], validate=True)
+            validate_image(raw)
+            image = {"key":key, "sha256":hashlib.sha256(raw).hexdigest(),
+                     **{field:p[field] for field in ("caption","prompt","source")}}
+            for field in ("position", "imageCategory", "galleryPosition"):
+                if field in p:
+                    image[field] = p[field]
+                elif index is not None and field in stored[index]:
+                    image[field] = stored[index][field]
+            duplicate = index is not None and image == stored[index]
+        else:
+            duplicate = index is None
+        if duplicate:
+            if moved:
+                save_category(book, path, market, category)
+            return {**result, "duplicate":True}
+        check_writable(path)
+        if present:
+            remember(book, raw)
+        if not present:
+            del stored[index]
+        elif index is None:
+            stored.append(image)
+        else:
+            stored[index] = image
+        case["archivedImages"] = stored
+        aliases = (case_ids(case) | case_ids(product)) - {case["id"]}
+        if aliases:
+            case["aliases"] = sorted(aliases)
+        if sheet is None:
+            case["archivedAt"] = datetime.now(timezone.utc).isoformat()
+            sheet = render(book, case, index=book.sheetnames.index(METHODS) if METHODS in book else None)
+            result["sheet"] = sheet.title
+        elif stored or stored_sections(case) or legacy_pictures(case):
+            set_record(sheet, case)
+        else:
+            book.remove(sheet)
+            result["sheet"] = None
+        result["archivedImages"] = stored
+        if product_sheets(book) or methods_in(book):
+            save_category(book, path, market, category)
+            result["sheet"] = sheet.title if sheet in book.worksheets else None
+        else:
+            book.close()
+            path.unlink()
+            result["workbookPath"] = None
+        return {**result, "duplicate":False}
+    finally:
+        book.close()
+
+
 def category_action(action, p):
     market, category = p["market"], p["categoryId"]
+    if action in ("setCaseImage", "caseImageStatus"):
+        return case_image_action(action, p)
     if action == "archiveOwn":
         case = p["snapshot"]
         ensure(case["kind"] == "own", "需要本品定稿")
@@ -495,10 +672,27 @@ def category_action(action, p):
         return append_case(p, case)
     path = workbook_path(p, market, category)
     if action == "workbookPath":
+        if path:
+            migrate_layout(path)
         return {"workbookPath": str(path) if path else None}
-    readonly = action in ("list", "select", "methodList", "ruleList", "archiveStatus")
+    readonly = action in ("list", "select", "methodList", "archiveStatus")
     book = load_workbook(path, read_only=readonly) if path else new_book()
     try:
+        if action == "readCaseImage":
+            for entries in case_groups(book):
+                latest = latest_snapshot(entries)
+                if p["caseId"] not in case_ids(latest) and p["caseId"] != product_key(latest):
+                    continue
+                item = next((image for image in gallery_images(latest) if image["key"] == p["imageKey"]), None)
+                ensure(item, "该商品没有这张入库图片")
+                sheet, _ = latest_case(entries)
+                source = book[PICTURES] if PICTURES in book and is_gallery(book[PICTURES]) else sheet
+                for picture in source._images:
+                    raw = picture._data()
+                    if hashlib.sha256(raw).hexdigest() == item["sha256"]:
+                        return {"data":base64.b64encode(raw).decode("ascii"), "sha256":item["sha256"]}
+                raise ValueError("工作簿中的图片与归档记录不符")
+            raise ValueError("品类库中找不到该商品")
         if action == "archiveStatus":
             for entries in case_groups(book):
                 latest = latest_snapshot(entries)
@@ -508,7 +702,7 @@ def category_action(action, p):
             return {"existing": None}
         methods = methods_in(book)
         if action == "methodMigrate":
-            changed = bool(path and methods_need_migration(book))
+            changed = False
             for update in p.get("sources", []):
                 method = next((m for m in methods if all(m[k] == update[k] for k in
                     ("id", "projectId", "caseId", "version", "stage"))), None)
@@ -522,6 +716,9 @@ def category_action(action, p):
                     changed = True
             if changed:
                 write_methods(book, methods)
+            if changed or (path and (methods_need_migration(book) or LEGACY_RULES in book.sheetnames
+                                     or any(is_store(sheet) for sheet in book))):
+                changed = True
                 save_category(book, path, market, category)
             return {"changed": changed, "workbookPath": str(path) if path else None}
         if action == "methodList":
@@ -537,22 +734,54 @@ def category_action(action, p):
                 write_methods(book, remaining)
                 save_category(book, path, market, category)
             return {"removed": len(methods) - len(remaining)}
-        if action == "remove":
-            group = next((entries for entries in case_groups(book) if any(p["id"] in case_ids(c) for _, c in entries)), [])
+        if action in ("remove", "removeCompetitorSection"):
+            stage = p.get("stage") if action == "removeCompetitorSection" else None
+            group = next((entries for entries in case_groups(book) if any(p["id"] in case_ids(c) or
+                          p["id"] == product_key(c) for _, c in entries)), [])
             if not group:
-                return {"id": p["id"], "removed": False}
-            check_writable(path)
+                return {"id": p["id"], "removed": False, **({"archivedStages":[], "stage":stage} if stage else {})}
             sheet, latest = latest_case(group)
             title = sheet.title
             aliases = set().union(*(case_ids(c) for _, c in group), {product_key(latest)})
-            for sheet, _ in group:
-                book.remove(sheet)
-            if product_sheets(book) or methods or RULES in book.sheetnames:
+            result = {"id":latest["id"] if stage else p["id"], "removed":True, "workbookPath":str(path), "sheet":title,
+                      "aliases":sorted(aliases)}
+            if stage:
+                stages = stored_sections(latest)
+                ensure(stage != "description" or latest.get("platform") != "amazon-us", "Amazon 美国站参考不采详细描述")
+                result.update(stage=stage, archivedStages=stages)
+                if stage not in stages:
+                    return {**result, "removed":False}
+                sources = latest.get("sectionSources", {key:section_source(latest) for key in stages})
+                ensure(sources.get(stage, {}).get("kind",latest["kind"]) != "own", "本品已确认的栏目保留在本品入库记录中")
+                del latest[stage]
+                latest["archivedStages"] = result["archivedStages"] = stored_sections(latest)
+                latest["sectionSources"] = {key:source for key,source in sources.items() if key in latest["archivedStages"]}
+                latest.get("gaps", {}).pop(stage, None)
+                latest["points"] = [{**point,"stages":[key for key in point["stages"] if key != stage]}
+                                    for point in latest.get("points", []) if any(key != stage for key in point["stages"])]
+                if latest["archivedStages"] or latest.get("archivedImages") or legacy_pictures(latest):
+                    latest["aliases"] = sorted(aliases - {latest["id"]})
+                    detach_pictures(sheet, latest)
+                    replace_product(book, sheet, latest)
+                    for extra, record in group:
+                        if extra in book.worksheets and record["kind"] != "own":
+                            book.remove(extra)
+                    save_category(book, path, market, category)
+                    return result
+            check_writable(path)
+            for sheet, existing in group:
+                if not stage or existing["kind"] != "own":
+                    book.remove(sheet)
+            if stage:
+                retained = [(s,c) for s,c in group if s in book.worksheets]
+                if retained:
+                    result["archivedStages"] = stored_sections(latest_snapshot(retained))
+            if product_sheets(book) or methods:
                 save_category(book, path, market, category)
             else:
                 book.close()
                 path.unlink()
-            return {"id": p["id"], "removed": True, "workbookPath": str(path), "sheet": title, "aliases": sorted(aliases)}
+            return result
         if action == "methodUpsert":
             method, changed = upsert_method(methods, p["method"])
             if changed:
@@ -562,14 +791,10 @@ def category_action(action, p):
             return {"method": method, "workbookPath": str(path)}
         cases = [latest_snapshot(group) for group in case_groups(book)]
         if action == "list":
-            return {"cases": cases, "methods": methods}
-        records = rules_in(book)
-        rules, changed = rule_action(action, p, records, {key: c for c in cases for key in case_ids(c)})
-        if changed:
-            path = path or workbook_path(p, market, category, create=True)
-            write_rules(book, records)
-            save_category(book, path, market, category)
-        return {"cases": cases, "methods": methods, "rules": rules["rules"]} if action == "select" else rules
+            for case in cases:
+                if case.get("legacyPictureDigests"):
+                    case["archivedImages"] = gallery_images(case)
+        return {"cases": cases, "methods": methods}
     finally:
         book.close()
 
@@ -578,11 +803,11 @@ def main():
     p = json.load(sys.stdin)
     action = sys.argv[1]
     if action == "migrate":
-        paths, updated_rules = [], []
+        paths, updated_layout = [], []
         for market, label in MARKETS.items():
             directory = Path(p["casesDir"]) / label
             with library(p, market):
-                ids = {f.stem for f in (directory / RULES).glob("*.xlsx")}
+                ids = {f.stem for f in (directory / LEGACY_RULES).glob("*.xlsx")}
                 prefix = f"Workbench/{market}/"
                 for path in market_workbooks(directory):
                     identifier = workbook_identifier(path)
@@ -597,11 +822,11 @@ def main():
                         path = workbook_path(p, market, category)
                         if path:
                             paths.append(str(path))
-                            if migrate_rules(path):
-                                updated_rules.append(str(path))
-        return {"migrated": paths, "updatedRuleSheets": updated_rules}
-    if action in ("workbookPath", "list", "select", "remove", "archiveStatus", "archiveCompetitor", "archiveOwn",
-                  "ruleList", "rulePropose", "methodUpsert", "methodList", "methodMigrate", "methodPruneEmpty"):
+                            if migrate_layout(path):
+                                updated_layout.append(str(path))
+        return {"migrated": paths, "updatedWorkbooks": updated_layout}
+    if action in ("workbookPath", "list", "select", "remove", "removeCompetitorSection", "archiveStatus", "archiveCompetitor", "archiveOwn", "setCaseImage", "caseImageStatus", "readCaseImage",
+                  "methodUpsert", "methodList", "methodMigrate", "methodPruneEmpty"):
         with library(p, p["market"]):
             return category_action(action, p)
     raise ValueError("未知的案例操作")

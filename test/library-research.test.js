@@ -82,7 +82,7 @@ test('仅当前库内商品参与去重，忽略历史排除记录并核对同�
   }});
   assert.deepEqual(actual.methods,result.methods);
   assert.equal(actual.rows.length,1);
-  assert.deepEqual([actual.rows[0].商品ID,actual.rows[0].折后价,actual.rows[0].页面要点],['MLB222',100,['Compacto']]);
+  assert.deepEqual([actual.rows[0].商品ID,actual.rows[0].价格,actual.rows[0].页面要点],['MLB222',100,['Compacto']]);
   assert.deepEqual(actual.knownIds,libraryKnownIds(result,book));
   assert.equal(actual.knownIds.length,7);
   assert.ok(!actual.knownIds.includes('mercado:offer:MLB777'));
@@ -134,7 +134,7 @@ test('只补本批同市场已核价的近月高销量报价，排序保留搜�
     链接:link(id),batch:'b',...extra});
   const blue=bluewhaleDiscovery({market:'br',categoryId:'MLB5412',price:150,batch:'b',knownCaseIds:['mercado:offer:MLB404'],
     collection:{'蓝鲸候选':[candidate('MLB222',500),candidate('MLB333',1400),candidate('MLB404',900),
-      candidate('MLB405',70,{batch:'old'}),candidate('MLB406',1200,{折后价:226}),candidate('MLB407',1300,{链接:link('MLB999')})]}});
+      candidate('MLB405',70,{batch:'old'}),candidate('MLB406',1200,{价格:226}),candidate('MLB407',1300,{链接:link('MLB999')})]}});
   assert.deepEqual(blue.map(x=>x.productId),['MLB333','MLB222']);
   const merged=mergeMercadoDiscovery([{url:link('MLB111'),productId:'MLB111',title:'A'},
     {url:link('MLB222'),productId:'MLB222',badge:'Mais vendido',title:'B'}],blue);
@@ -151,15 +151,24 @@ test('蓝鲸跳过缺项商品、保存全缺项批次，续跑仍能识别后�
     const ranges=['价格(BRL)','总销量','总评论数'].map(label=>'<div class="xpNumRangeField"><span class="search-label">'+label+'</span><input placeholder="低"><input placeholder="高"></div>').join('');
     const html='<label class="el-radio-button"><input type=radio value="MLB" checked>BR</label><button>重置</button><button>查询</button>'+
       '<div class="categoryTree"><input placeholder="请输入当地语言/中文或类目ID"><button>已选(1)</button><div class="el-tree-node" data-key="MLB5412"><div class="el-tree-node__content"><label class="el-checkbox"><input type=checkbox checked>吹风机</label></div></div></div>'+ranges+
-      '<div class="vxe-toolbar"><span class="el-alert__title">结果数：4 , 耗时：0.01 秒</span></div>'+
-      '<div class="el-pagination"><span class="el-pagination__total">共计 4 条</span><span class="el-pagination__sizes"><input value="50 条"></span><li class="is-active number">1</li></div>'+
+      '<div class="vxe-toolbar"><span class="el-alert__title">结果数：5 , 耗时：0.01 秒</span></div>'+
+      '<div class="el-pagination"><span class="el-pagination__total">共计 5 条</span><span class="el-pagination__sizes"><input value="50 条"></span><li class="is-active number">1</li></div>'+
       '<div class="vxe-table--body-wrapper body--wrapper"><table class="vxe-table--body">'+
       ['<td>无编号</td>','<td>另一件无编号</td><td>99.00 (BRL)</td>','<td>商品ID: MLB222</td><td>99.00 (BRL)</td>',
-        '<td><a href="'+link('MLB111')+'">吹风机</a> 商品ID: MLB111</td><td>99.00 (BRL)</td>']
+        '<td><a href="'+link('MLB111')+'">吹风机</a> 商品ID: MLB111</td><td>99.00 (BRL)</td>',
+        '<td><a href="'+link('MLB333')+'">吹风机</a> 商品ID: MLB333</td><td>99.00 (BRL)</td>']
         .map(cells=>'<tr class="vxe-body--row">'+cells+'</tr>').join('')+'</table></div>';
     await ctx.route('**/*',route=>{visits.push(new URL(route.request().url()).hostname);return route.fulfill({contentType:'text/html; charset=utf-8',body:html});});
     const project={market:'br',categoryId:'MLB5412',categoryPath:'吹风机',price:189,knownCaseIds:['mercado:offer:MLB111']};
-    const pages=new CollectionPages();
+    const buyer=await browser.newPage(), officialVisits=[];
+    await buyer.route('**/*', route=>{
+      officialVisits.push(route.request().url());
+      return route.fulfill({contentType:'text/html; charset=utf-8',body:'<h1>Secador</h1>'});
+    });
+    const pages=new CollectionPages(undefined, async market=>{
+      assert.equal(market,'br');
+      return buyer;
+    });
     const browserHook={browser:run=>run(first),pages};
     const start=await collectBatch({source:'bluewhale',project},browserHook);
     const listPage=ctx.pages().find(page=>page!==first);
@@ -169,10 +178,17 @@ test('蓝鲸跳过缺项商品、保存全缺项批次，续跑仍能识别后�
     assert.deepEqual(start.coverage.核价记录.map(r=>r.页内行号),[1,2]);
     assert.match(start.coverage.核价记录[0].原因,/商品 ID、官网链接、BRL 报价/);
     const result=await collectBatch({source:'bluewhale',project:{...project,bluewhaleProgress:[start.coverage]},cursor:start.cursor},browserHook);
-    assert.equal(result.error,null);assert.equal(result.done,true);
+    assert.equal(result.error,null);assert.equal(result.done,false);
     assert.deepEqual(result.rows,{'蓝鲸候选':[]});
     assert.deepEqual(result.coverage.核价记录.map(r=>r.状态),['已跳过','库内已记录']);
     assert.equal(result.coverage.核价记录[0].原因,'缺少官网链接');
+    assert.deepEqual(officialVisits,[]);
+    const final=await collectBatch({source:'bluewhale',project:{...project,bluewhaleProgress:[start.coverage,result.coverage]},cursor:result.cursor},browserHook);
+    assert.equal(final.error,null);
+    assert.equal(final.done,true);
+    assert.equal(final.coverage.核价记录[0].状态,'待核实');
+    assert.equal(productIdentity('mercado',officialVisits[0]),'mercado:offer:MLB333');
+    assert.equal(officialVisits.length,1);
     assert.deepEqual(ctx.pages(),[first,listPage]);
     assert.ok(visits.every(site=>site==='xp.lingdongsz.com'));
     await pages.close();
@@ -194,7 +210,7 @@ test('官网入口采用卡片现价并复用蓝鲸已采到的官网价格', {s
         assert.equal(u.searchParams.get('as_word'),'Secadores');
         html=entry('MLB701','首屏入口');
       } else if(u.search.includes('MLB701')) {
-        html='<nav class="andes-breadcrumb"><a href="/parent">父类</a><a href="/category">Secadores</a></nav>';
+        html='<nav class="andes-breadcrumb"><a href="/parent">父类</a><a href="/category">Secadores</a><a href="/secador">Secador portátil</a></nav>';
       } else if(u.pathname==='/category') {
         html=entry('MLB702','品类首件')+entry('MLB703','中间页第二件');
       } else if(u.search.includes('MLB702')) {
@@ -211,7 +227,7 @@ test('官网入口采用卡片现价并复用蓝鲸已采到的官网价格', {s
     const project={market:'br',batch:'x',price:150,query:'泛词',localName:'Secadores',categoryId:'MLB5412',knownCaseIds:['mercado:offer:MLB111'],
       collection:{'蓝鲸候选':[{id:'x/bluewhale:MLB333',batch:'x',商品ID:'MLB333',站点:'MLB',查询类目ID:'MLB5412',
         价格核对状态:'已核实',币种:'BRL',价格依据:'当前成交价',评论数:22,总销量:400,'30天销量':77,折后价:135,标题:'Secador C',链接:link('MLB333')}]}};
-    const services={browser:run=>run(first),ask:async prompt=>{
+    const services={pages:{getMercado:async()=>first},ask:async prompt=>{
       const {candidates}=JSON.parse(prompt.split('\n').at(-1));
       assert.equal(candidates.length,21); // 20 official slots and one Blue Whale lead.
       return {matches:candidates.filter(c=>c.title.startsWith('Secador')).map(c=>({index:c.index,reason:'家用干发'}))};
@@ -222,15 +238,25 @@ test('官网入口采用卡片现价并复用蓝鲸已采到的官网价格', {s
     assert.deepEqual(search.cursor.items.map(item=>item.productId),['MLB333','MLB222']);
     const second=await collectBatch({source:'mercado',project,cursor:{...search.cursor,index:1}},services);
     assert.equal(second.error,null);
-    assert.equal(second.rows['官网竞品'][0].折后价,150);
+    assert.equal(second.rows['官网竞品'][0].价格,150);
     assert.match(second.rows['官网竞品'][0].价格依据,/销量榜卡片/);
     assert.equal(second.rows['官网竞品'][0].排名,20);
     assert.match(second.rows['官网竞品'][0].榜单证据位置,/mais-vendidos\/MLB5412$/);
     const third=await collectBatch({source:'mercado',project,cursor:search.cursor},services);
     assert.equal(third.error,null);
     const row=third.rows['官网竞品'][0];
-    assert.deepEqual([row.商品ID,row.折后价,row.蓝鲸参考30天销量,row.销量],['MLB333',135,77,50]);
+    assert.deepEqual([row.商品ID,row.价格,row.蓝鲸参考30天销量,row.销量],['MLB333',135,77,50]);
     assert.equal(row.发现来源,'蓝鲸参考');
   } finally {await browser.close();}
 });
 
+
+test('续跑遇到同目录、标题与规格的另一个报价，跳过重复详情和评论',async()=>{
+  const current={title:'NLR 020',url:link('MLB222'),productId:'MLB222'};
+  const saved={标题:current.title,链接:link('MLB111'),商品ID:'MLB111',batch:'b'};
+  const result=await collectBatch({source:'mercado',project:{market:'br',price:250,batch:'b',collection:{官网竞品:[saved]}},
+    cursor:{items:[current],index:0,reviewItems:3}}, {browser:()=>{throw Error('不应打开浏览器')}});
+  assert.equal(result.done,true);
+  assert.equal(result.cursor.reviewItems,3);
+  assert.match(result.coverage.note,/同目录同规格/u);
+});

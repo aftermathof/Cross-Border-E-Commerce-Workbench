@@ -96,18 +96,29 @@ def main_source(row,directory):
         gallery = [gallery]
     items = [*gallery,row.get("imageUrl"),row.get("主图URL"),row.get("图片地址"),
              source_fields.get("图片地址") if isinstance(source_fields,dict) else None]
+    def asset(value):
+        match = re.search(r"(?:^|[_/])(\d+-ML[A-Z]\d+_\d{6})[-.]",value,re.I)
+        return match.group(1) if match else value
+    excluded = {asset(u) for u in row.get("视频封面") or [] if isinstance(u,str)}
+    for item in items:
+        if not isinstance(item,dict):
+            continue
+        if (str(item.get("isVideo","")).lower()=="true" or item.get("videoUrl") or
+                any(re.search("video|poster|视频",str(item.get(k,"")),re.I)
+                    for k in ("role","type","mediaType","media_type","mimeType","kind"))):
+            excluded.update(asset(item[k]) for k in ("url","src","source","poster","thumb","thumbnail") if isinstance(item.get(k),str))
     for item in items:
         value = item.get("url") if isinstance(item,dict) else item
-        if not isinstance(value,str) or not value.strip():
+        if not isinstance(value,str) or not value.strip() or asset(value) in excluded:
             continue
         try:
             url = source_url(value.strip())
         except ValueError:
             continue
-        if url:
+        if url and not re.search(r"/(?:videos?|video[-_](?:covers?|thumbnails?|posters?))/|\.(?:mp4|webm|mov|m3u8|mpd)$",urlsplit(url).path,re.I):
             return url
     recorded = row.get("主图缓存路径")
-    if recorded:
+    if recorded and not excluded:
         target = (directory / recorded).resolve()
         if target.is_relative_to(directory):
             return "local:" + target.relative_to(directory).as_posix()

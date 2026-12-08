@@ -1,7 +1,35 @@
 import { extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import mammoth from 'mammoth';
 import { PDFParse } from 'pdf-parse';
 import { boundedText, fail } from '../../lib/utils.js';
+import { runWorkbookPython } from '../../lib/project-workbook.js';
+
+function decodeSupplierText(buffer) {
+  if (buffer[0]===0xff && buffer[1]===0xfe) return new TextDecoder('utf-16le').decode(buffer);
+  if (buffer[0]===0xfe && buffer[1]===0xff) return new TextDecoder('utf-16be').decode(buffer);
+  try { return new TextDecoder('utf-8',{fatal:true}).decode(buffer); }
+  catch { return new TextDecoder('gb18030',{fatal:true}).decode(buffer); }
+}
+
+export async function parseSupplierFile(upload) {
+  const ext = extname(upload?.name || '').toLowerCase();
+  if (!['.docx','.xlsx','.txt'].includes(ext)) fail(415,'请选择 DOCX、XLSX 或 TXT 格式的供应商回复。');
+  let text;
+  try {
+    if (ext === '.xlsx') {
+      const script = fileURLToPath(new URL('./read-supplier-xlsx.py',import.meta.url));
+      text = await runWorkbookPython(script,[],{bytes:upload.bytes});
+    } else {
+      const buffer = Buffer.from(upload.bytes,'base64');
+      text = ext === '.docx' ? (await mammoth.extractRawText({buffer})).value : decodeSupplierText(buffer);
+    }
+  } catch {
+    fail(422,'无法读取供应商回复，请检查文件格式、编码或加密状态。');
+  }
+  if (!text.trim() || /[\u0000-\u0008]/u.test(text)) fail(422,'文件中没有可读取的供应商回复正文。');
+  return text.replace(/\r\n?/gu,'\n').trim();
+}
 
 export async function parseFile(file) {
   const ext = extname(file.originalname).toLowerCase();

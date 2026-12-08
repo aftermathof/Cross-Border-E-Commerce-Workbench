@@ -1,3 +1,19 @@
+import { normalizeMarketingKeyword } from './keyword-marketing.js';
+
+// A verification belongs to the precise bilingual claim the user saw.
+export function reviewedKeyword(row) {
+  const checked = row.userVerification;
+  if (!checked || row.fit === '不适用') return row;
+  if (checked.term !== row.term || checked.zh !== row.zh)
+    return {...row, userVerification:null, fit:'待核实', reason:'词组或释义已修改', active:false};
+  return {...row, fit:'可采用', reason:'用户已核实该关键词适用于此商品'};
+}
+
+export function keywordCandidateChecked(row) {
+  row = normalizeMarketingKeyword(reviewedKeyword(row));
+  return (row.active ?? row.userSelected) !== false && !['待核实', '不适用'].includes(row.fit);
+}
+
 // Two phrases can share a representative only when an actual, less inflected
 // form is present. Keep word order, numbers, units and other modifiers intact.
 const words = term => term.normalize('NFC').trim().toLowerCase().match(/[\p{L}\p{M}\d]+|[^\s]/gu) || [];

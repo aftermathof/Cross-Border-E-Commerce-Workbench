@@ -1,23 +1,22 @@
-"""Visible category tables with lossless machine-readable records in a hidden column."""
+"""Visible table for archived methods."""
 import json
 import re
 
 from openpyxl.utils import get_column_letter
+from case_records import delete_columns, record_text, set_record
 
-from workbook_style import style_sheet
+from workbook_style import style_sheet, style_version_rows, version_fill_changes
 
 METHODS = "迭代方法论"
-RULES = "写作规则"
 STAGES = {"title": "标题", "bullets": "五点", "description": "详细描述"}
 METHOD_FIELDS = ("changes", "suggestions", "gaps")
-METHOD_HEADERS = ["项目", "版本", "商品", "栏目", "优化原因与改动", "可复用做法与适用条件"]
+METHOD_HEADERS = ["项目", "版本", "栏目", "优化原因与改动", "可复用做法与适用条件"]
 
 
 def read_table(book, title, column, default):
     if title not in book.sheetnames:
         return default
-    rows = book[title].iter_rows(min_col=column, max_col=column, values_only=True)
-    return json.loads("".join(value for value, in rows if value is not None))
+    return json.loads(record_text(book[title], column))
 
 
 def write_table(book, title, labels, widths, rows, records):
@@ -34,25 +33,40 @@ def write_table(book, title, labels, widths, rows, records):
             for cell in sheet[sheet.max_row]:
                 cell.data_type = "s"
     sheet.auto_filter.ref = sheet.dimensions
-    column = len(labels) + 1
-    sheet.column_dimensions[get_column_letter(column)].hidden = True
-    raw = json.dumps(records, separators=(",", ":"), ensure_ascii=False)
-    for start in range(0, len(raw), 12000):
-        cell = sheet.cell(1 + start // 12000, column, raw[start:start + 12000])
-        cell.data_type = "s"
+    set_record(sheet, records)
     style_sheet(sheet, widths={get_column_letter(i): w for i, w in enumerate(widths, 1)})
 
 
+def method_record_column(sheet):
+    if sheet["C1"].value == "栏目" and sheet["B1"].value == "版本":
+        column = len(METHOD_HEADERS) + 1
+    else:
+        column = 10 if sheet["C1"].value == "上线版本" else 8 if sheet["F1"].value == "证据缺口" else 7
+    return column
+
+
 def methods_in(book):
-    if METHODS not in book.sheetnames:
-        return []
-    sheet = book[METHODS]
-    column = 10 if sheet["C1"].value == "上线版本" else 8 if sheet["F1"].value == "证据缺口" else 7
-    return read_table(book, METHODS, column, [])
+    return read_table(book, METHODS, method_record_column(book[METHODS]), []) if METHODS in book.sheetnames else []
 
 
 def methods_need_migration(book):
-    return METHODS in book.sheetnames and book[METHODS]["B1"].value != "版本"
+    if METHODS not in book.sheetnames:
+        return False
+    sheet = book[METHODS]
+    return (sheet["B1"].value, sheet["C1"].value) != ("版本", "栏目") or any(version_fill_changes(sheet, len(METHOD_HEADERS)))
+
+
+def migrate_methods(book):
+    if METHODS in book and (book[METHODS]["B1"].value, book[METHODS]["C1"].value) == ("版本", "栏目"):
+        style_version_rows(book[METHODS], len(METHOD_HEADERS))
+        return
+    records = methods_in(book)
+    if METHODS not in book or (book[METHODS]["B1"].value, book[METHODS]["C1"].value) != ("版本", "商品"):
+        write_methods(book, records)
+        return
+    sheet = book[METHODS]
+    delete_columns(sheet, {3})
+    style_version_rows(sheet, len(METHOD_HEADERS))
 
 
 def archive_order(method):
@@ -73,15 +87,16 @@ def write_methods(book, records):
         groups[method["stage"]].setdefault(product, []).append(method)
     rows = []
     for stage, products in groups.items():
-        for (project, case), versions in products.items():
+        for (project, _case), versions in products.items():
             # Stable sorting preserves the stored order for legacy records with equal or unknown revisions.
             ordered = sorted(versions, key=archive_order)
             for number, method in zip(range(len(ordered), 0, -1), reversed(ordered)):
                 label = f"V{number}" + ("（最新版）" if number == len(ordered) else "")
                 reasons = [v for v in method["changes"] if v in ("Excel 输入", "同步上一步") or v.startswith("用户输入prompt：")]
-                rows.append([project, label, case, "五点描述" if stage == "bullets" else STAGES[stage],
-                             "\n".join(reasons), "\n".join(method["suggestions"])])
-    write_table(book, METHODS, METHOD_HEADERS, [28, 18, 26, 14, 52, 52], rows, records)
+                rows.append([project, label, "五点描述" if stage == "bullets" else STAGES[stage],
+                             "\n".join(reasons), "\n".join("• " + point for point in method["suggestions"] if point.strip())])
+    write_table(book, METHODS, METHOD_HEADERS, [28, 18, 14, 52, 52], rows, records)
+    style_version_rows(book[METHODS], len(METHOD_HEADERS))
 
 
 def upsert_method(records, raw):

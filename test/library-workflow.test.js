@@ -20,21 +20,30 @@ test('库检索失败先暂停，重试后先落库内快照再外采，已存�
       market:'br',categoryId:'MLB5412',title:'Secador de cabelo',sourceEvidence:url,price,priceStatus:'已核实',
       priceCurrency:'BRL',priceType:'current',priceSource:'商品页当前售价',priceUrl:url,functions:['吹干头发'],uses:[],points:[]};
   };
-  let locked=true;
+  let locked=true, extractionCalls=0;
   const services={
+    collectSocialScenes:async()=>({scenes:[],coverage:[]}),
     cases: async action => {
       assert.equal(action,'list'); order.push('库检索');
       if(locked)throw Error('测试：库文件被占用');
       return {cases:[candidate('128888001',150),candidate('128888002',450)]};
     },
     ask: async prompt => {
+      if (prompt.includes('所有候选关键词的语义同义关系')) return {groups:[]};
+      if (prompt.includes('识别商品标题中实际出现的商业品牌')) return {identified:[{index:0,terms:[]}]};
+      if (prompt.includes('# 补充本品资料'))
+        return {questions:[{field:'电压',supplierQuestion:'这款吹风机的额定电压是多少伏？',decisionImpact:'决定能否接家中插座',comparisonKeys:['C1']}]};
       if (prompt.includes('matches')) {order.push('库匹配');return {matches:[{id:'mercado:offer:MLB128888001',reason:'同为手持吹风机，适用家庭吹干'}]};}
       if(prompt.includes('提供本地语言')) {order.push('站点查询词');return {query:'secador',englishQuery:'hair dryer'};}
       if(prompt.includes('归纳竞品差异')) {order.push('资料核对');return {
-        analysis:[{productKey:'P1',dimension:'电压',competitorValue:'未披露',impact:'供电兼容性',finding:'现有证据无法确认供电兼容性'}],
-        missing:[{productKey:'P1',dimension:'电压',field:'电压',reason:'确认本品适用电压'}]
+        needs:[{key:'N1',scene:'吹干头发',need:'家用插座兼容性',sources:[{productKey:'P1',quote:'吹干头发'}]}],
+        analysis:[{productKey:'P1',sceneKey:'N1',dimension:'电压',competitorValue:'未披露',impact:'供电兼容性',finding:'现有证据无法确认供电兼容性'}],
+        missing:[{productKey:'P1',sceneKey:'N1',dimension:'电压',field:'电压',supplierQuestion:'这款吹风机适用多少伏电压？',decisionImpact:'决定家中能否直接接电。'}]
       };}
-      if(prompt.includes('依据市场证据拆解')) return {terms:[exampleTerm('secador de cabelo',{sourceKeys:['K1']})]};
+      if(prompt.includes('从竞品原文中的场景和操作出发')) {
+        if (++extractionCalls===1) throw Error('测试提词中断');
+        return {terms:[exampleTerm('secador de cabelo',{sourceKeys:['K1']})]};
+      }
       throw Error('未预期的模型请求');
     },
     collect:async ({source,project}) => {
@@ -53,6 +62,15 @@ test('库检索失败先暂停，重试后先落库内快照再外采，已存�
   locked=false;
   b=await execute({action:'retry',root,file:b.file,data:{source:'library'}},null,services);
   assert.deepEqual(order.slice(0,7),['库检索','库检索','库匹配','站点查询词','bluewhale','mercado','amazon']);
+  assert.equal(b.project.flow,'awaitingSupplement');
+  assert.ok(!b.stages.keywords);
+  assert.equal(extractionCalls,0);
+  const confirmSupplement=()=>execute({action:'supply',root,file:b.file,data:{answers:{}}},null,services);
+  await assert.rejects(confirmSupplement(),/测试提词中断/);
+  assert.equal((await readProject(b.file)).project.flow,'keywordExtraction');
+  b=await confirmSupplement();
+  assert.equal(extractionCalls,2);
+  assert.equal(order.filter(source=>source==='suggestions').length,1);
   assert.equal(b.project.flow,'keywords');
   assert.equal(b.stages.keywords.status,'draft');
   const [reused] = b.sheets.官网竞品;

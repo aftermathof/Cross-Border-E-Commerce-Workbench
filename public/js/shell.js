@@ -2,7 +2,7 @@
 const COLLAPSED_KEY = 'workbench.sidebarCollapsed';
 const $ = (s) => document.querySelector(s);
 
-let historyQuery = '';
+const projectSearch = new Map([['#history', ''], ['#images', '']]);
 
 function setSidebarCollapsed(collapsed) {
   document.body.classList.toggle('sidebar-collapsed', collapsed);
@@ -83,11 +83,12 @@ function syncTopbarTitle() {
   const projectId = getCurrentProjectId();
   if (projectId) titleEl.textContent = projectId;
   else if (location.hash === '#history') titleEl.textContent = '历史项目 · 跨境电商工作台';
+  else if (location.hash === '#images' || location.hash.startsWith('#images/')) titleEl.textContent = '生图工作台 · 跨境电商工作台';
   else titleEl.textContent = '跨境电商工作台';
 }
 
-function applyHistoryFilter(gallery, emptyEl) {
-  const q = historyQuery.trim().toLowerCase();
+function filterProjects(gallery, emptyEl, query) {
+  const q = query.trim().toLowerCase();
   const cards = Array.from(gallery.querySelectorAll('.history-card'));
   let shown = 0;
   for (const card of cards) {
@@ -101,8 +102,10 @@ function applyHistoryFilter(gallery, emptyEl) {
   }
 }
 
-function mountHistorySearch() {
-  if (location.hash !== '#history') return;
+function mountProjectSearch() {
+  const route = location.hash;
+  if (!projectSearch.has(route)) return;
+  const label = route === '#images' ? '生图项目' : '历史项目';
   const content = $('#content');
   const gallery = content?.querySelector('.gallery');
   if (!content || !gallery) return;
@@ -138,28 +141,28 @@ function mountHistorySearch() {
 
     const input = document.createElement('input');
     input.type = 'search';
-    input.id = 'history-search-input';
+    input.id = route === '#images' ? 'image-project-search-input' : 'history-search-input';
     input.className = 'history-search-input';
-    input.placeholder = '搜索历史项目…';
-    input.setAttribute('aria-label', '搜索历史项目');
-    input.value = historyQuery;
+    input.placeholder = '搜索' + label + '…';
+    input.setAttribute('aria-label', '搜索' + label);
+    input.value = projectSearch.get(route);
 
     bar.append(icon, input);
     content.insertBefore(bar, gallery);
 
     emptyEl = document.createElement('p');
     emptyEl.className = 'history-search-empty muted';
-    emptyEl.textContent = '没有匹配的历史项目。';
+    emptyEl.textContent = '没有匹配的' + label + '。';
     emptyEl.hidden = true;
     gallery.after(emptyEl);
 
     input.addEventListener('input', () => {
-      historyQuery = input.value;
-      applyHistoryFilter(gallery, emptyEl);
+      projectSearch.set(route, input.value);
+      filterProjects(gallery, emptyEl, input.value);
     });
   }
 
-  applyHistoryFilter(gallery, emptyEl);
+  filterProjects(gallery, emptyEl, projectSearch.get(route));
 }
 
 function setupDesktopWindowControls() {
@@ -208,17 +211,17 @@ function initShell() {
 
   window.addEventListener('hashchange', () => {
     syncTopbarTitle();
-    mountHistorySearch();
+    mountProjectSearch();
   });
 
   const content = $('#content');
   if (content) {
-    new MutationObserver(() => mountHistorySearch()).observe(content, { childList: true });
+    new MutationObserver(() => mountProjectSearch()).observe(content, { childList: true });
   }
 
   setupDesktopWindowControls();
   syncTopbarTitle();
-  mountHistorySearch();
+  mountProjectSearch();
 }
 
 if (document.readyState === 'loading') {

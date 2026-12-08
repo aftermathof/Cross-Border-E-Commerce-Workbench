@@ -130,6 +130,7 @@ test('新版工作流保留失败来源并在补资料、标题、五点处等�
   t.after(() => rm(root, { recursive: true, force: true }));
   const seen = [];
   const services = {
+    collectSocialScenes:async()=>({scenes:[],coverage:[]}),
     collect: async ({ source }) => {
       seen.push(source);
       if (source === 'amazon') return { error: '\u001b[31m需要登录\u001b[0m', rows: {}, done: false };
@@ -145,22 +146,35 @@ test('新版工作流保留失败来源并在补资料、标题、五点处等�
       };
     },
     ask: async (prompt, options) => {
+      if (prompt.includes('所有候选关键词的语义同义关系')) return {groups:[]};
+      if (prompt.includes('识别商品标题中实际出现的商业品牌'))
+        return {identified:[{index:0,terms:[]}]};
+      if (prompt.includes('# 补充本品资料'))
+        return {questions:[{field:'电压',supplierQuestion:'额定电压是多少伏？',decisionImpact:'决定家用插座是否适配。',comparisonKeys:['C1']}]};
       if (prompt.includes('提供本地语言')) return { query: 'secador', englishQuery: 'hair dryer' };
       if (prompt.includes('归纳竞品差异'))
         return {
-          missing: [{ productKey:'P1', dimension:'电压', field:'电压', reason:'供电规格影响兼容性，请提供适用电压。' }],
-          analysis: [{ productKey:'P1', dimension:'电压', competitorValue:'未披露', impact:'电源兼容性', finding:'双方供电规格待核实' }]
+          needs:[{key:'N1',scene:'日常吹发',need:'接家用电源',sources:[{productKey:'P1',quote:'dia a dia'}]}],
+          missing: [{ productKey:'P1',sceneKey:'N1', dimension:'电压', field:'电压',supplierQuestion:'额定电压是多少伏？',decisionImpact:'决定家用插座是否适配。' }],
+          analysis: [{ productKey:'P1',sceneKey:'N1', dimension:'电压', competitorValue:'未披露', impact:'电源兼容性', finding:'双方供电规格待核实' }]
         };
       if (prompt.includes('根据用户刚确认的本品资料')) {
         const id=JSON.parse(prompt.slice(prompt.indexOf('[{"id":')).split('\n来源规则')[0])[0].id;
         return {updates:[{id,ownValue:'220 V',impact:'适用 220 V 电源',finding:'竞品电压未披露'}]};
       }
-      if (prompt.includes('依据市场证据拆解'))
+      if (prompt.includes('从竞品原文中的场景和操作出发'))
         return { terms: [exampleTerm('secador',{sourceKeys:['K1']})] };
       if (prompt.includes('为用户确认的词组补全分层和标题适用依据'))
         return {terms:[exampleTerm('portátil',{layer:'补充词'})]};
+      if (prompt.includes('为用户另加的卖点匹配')) {
+        const input=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"directions":')));
+        const fact=input.facts.find(f=>f.value.includes('220 V'));
+        return {matches:input.directions.map(d=>({number:d.number,quotes:fact?[{factId:fact.id,quote:'220 V'}]:[]}))};
+      }
+      if (prompt.includes('核验候选卖点与本品原文')) return {supported:JSON.parse(prompt.split('\n').find(line=>line.startsWith('[{"number":'))).map(c=>c.number)};
       if (prompt.includes('提取本批卖点候选')) {
-        assert.deepEqual(options, { timeoutMs: 480000, reasoningEffort: 'medium' });
+        assert.equal(options.timeoutMs, 480000);
+        assert.equal(options.reasoningEffort, 'high');
         const material = JSON.parse(prompt.split('\n').findLast(x => x.startsWith('{"product":')));
         return {candidates:[...['功率','冷风','调速','挂环','集风嘴'].map((feature,i) => ({
           ...exampleMapping(feature, i===0?'1600W':feature), themeKey:feature, point:feature, feature,
@@ -173,15 +187,15 @@ test('新版工作流保留失败来源并在补资料、标题、五点处等�
       if (prompt.includes('JSON {points:[{text,zh,type:')) {
         const material = JSON.parse(prompt.split('\n').findLast(x => x.startsWith('{"product":')));
         assert.ok(!material.keywords.some(k => k.term === 'portátil'));
-        const pending = material.sellingCandidates.find(row => row.point === '本品支持调节风速');
+        assert.ok(!material.sellingCandidates.some(row=>row.point==='本品支持调节风速'));
         const manual = material.sellingCandidates.find(row => row.point === '补充电压适配');
-        assert.equal(material.facts.find(r=>r.id===pending.id).value,pending.point);
-        assert.equal(manual.matchConfirmedFacts, true);
+        assert.ok(!material.facts.some(row=>row.field==='用户勾选确认的卖点'));
+        assert.equal(manual.manual, true);
         return {
-          points: [...material.sellingCandidates.filter(row => !row.matchConfirmedFacts).slice(0,4), manual].map((row,i) => ({
+          points: [...material.sellingCandidates.filter(row => !row.manual).slice(0,4), manual].map((row,i) => ({
             text: 'Utilização ' + i,
             zh: '使用方法',
-            candidateId:row.id, factIds:row.matchConfirmedFacts ? [material.facts[0].id] : row.factIds,
+            candidateId:row.id, factIds:row.factIds,
             type: '使用方式'
           }))
         };
@@ -198,7 +212,7 @@ test('新版工作流保留失败来源并在补资料、标题、五点处等�
           section: 'Descrição', excerpt: 'Para uso diário.\n\nConfira a voltagem antes da compra.'
         }]);
         assert.equal(material.references[0].id, 'mercadolibre:MLB12345678/P1');
-        assert.equal(material.sellingCandidates.length, 6);
+        assert.equal(material.sellingCandidates.length, 5);
         assert.deepEqual(material.competitorDescriptions, [{
           productId: 'MLB999888', title: 'Secador', section: 'Descrição', excerpt: 'Secagem prática para o dia a dia.'
         }]);
@@ -235,8 +249,11 @@ test('新版工作流保留失败来源并在补资料、标题、五点处等�
   assert.equal(b.project.flow, 'collection');
   assert.deepEqual(seen, ['bluewhale', 'mercado', 'amazon']);
   b = await run('skip', { source: 'amazon' });
-  assert.equal(b.project.flow, 'keywords');
-  assert.equal(b.stages.keywords.status,'draft');
+  assert.equal(b.project.flow, 'awaitingSupplement');
+  assert.ok(!b.stages.keywords);
+  b = await run('collect');
+  assert.equal(b.project.flow, 'awaitingSupplement');
+  await assert.rejects(run('confirm',{stage:'keywords'}),/先完成补充/);
   const missing = b.sheets['本品资料'].find((r) => r.confirmed === false);
   b = await run('supply', { answers: { [missing.id]: '220 V' } });
   assert.equal(b.project.flow, 'keywords');
@@ -263,14 +280,14 @@ test('新版工作流保留失败来源并在补资料、标题、五点处等�
         'ws=wb["卖点提取"]; cells=list(ws.values); col=cells[0].index("候选卖点"); ' +
         'print(json.dumps([ws.sheet_state,[r[col] for r in cells[1:]]]))', b.file]);
       assert.equal(visible[0], 'visible');
-      assert.deepEqual(visible[1], ['功率','冷风','调速','挂环','集风嘴','本品是否支持调节风速？']);
+      assert.deepEqual(visible[1], ['功率','冷风','调速','挂环','集风嘴']);
       assert.equal(b.sheets.五点.length, 0);
     }
   }
   assert.equal(b.project.flow, 'complete');
   assert.equal(b.sheets.详细描述.find(row => row.id === 'current').text, exampleDescription.text);
   assert.equal(b.sheets.卖点提取.filter(row => row.manual && row.active).length, 1);
-  assert.equal(b.sheets.卖点提取.find(row => row.point === '本品是否支持调节风速？').active, true);
+  assert.ok(!b.sheets.卖点提取.some(row=>row.point==='本品是否支持调节风速？'));
   assert.equal(b.sheets.卖点提取.find(row => row.point === '集风嘴').active, false);
   assert.ok(b.sheets.五点[0].points.some(point => point.candidateId.includes('/selling/manual/')));
   assert.deepEqual(b.sheets['案例引用'].filter(r => r.stage === 'description').map(r => [r.caseId,r.pointId]),

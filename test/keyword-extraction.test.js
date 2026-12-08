@@ -1,7 +1,8 @@
-import { keywordRepresentatives } from '../public/js/keyword-number.js';
+import { keywordCandidateChecked, keywordRepresentatives } from '../public/js/keyword-number.js';
+import { normalizeMarketingKeyword } from '../public/js/keyword-marketing.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canUseInListing, classifyManualKeywords, extractKeywords, keywordInputs, storedKeywordFit } from '../skills/keyword-research/scripts/terms.js';
+import { canUseInListing, classifyManualKeywords, extractKeywords, keywordExtractionChanges, keywordInputs, storedKeywordFit } from '../skills/keyword-research/scripts/terms.js';
 
 const project={market:'br',name:'吹风机'};
 const evidence={blue:[],candidates:[{ASIN:'B000000001',标题:'Hair dryer with diffuser'}],
@@ -9,6 +10,53 @@ const evidence={blue:[],candidates:[{ASIN:'B000000001',标题:'Hair dryer with d
 const term={term:'secador com difusor',zh:'带扩散风罩的吹风机',intent:'功能技术',intentSecondary:'品类主体',
   layer:'功能',searchIntent:'找随附扩散风罩的机型',placement:'暂不使用',frontRequired:false,useST:false,
   fit:'待核实',reason:'包装清单未确认扩散风罩',sourceKeys:['K1']};
+
+test('手动核实按双语词组保存，取消选用和重新提词各自保留对应状态',()=>{
+  const input=keywordInputs(project,[],{});
+  const verified=storedKeywordFit({...term,id:'option',origin:'组合拓展',active:true,
+    userVerification:{term:term.term,zh:term.zh}},input);
+  assert.equal(verified.fit,'可采用');
+  assert.equal(keywordCandidateChecked({...verified,active:false}),false);
+  assert.equal(storedKeywordFit({...verified,zh:'可另购的风罩'},input).fit,'待核实');
+  const refresh=row=>keywordExtractionChanges([verified],[row],input,'current',true)[0];
+  assert.equal(refresh(term).fit,'可采用');
+  assert.equal(refresh({...term,zh:'可另购的风罩'}).userVerification,null);
+  assert.equal(refresh({...term,fit:'不适用'}).active,false);
+});
+
+test('普通用途词可直接采用，旧词的释义、搜索意图和默认勾选一起更新',async()=>{
+  const input=keywordInputs(project,[],{});
+  for(const text of ['profissional','profesionales','professional','para uso profissional','for professional use',
+    'para uso cotidiano','para uso diário','for everyday use','日常使用']) {
+    const prior={...term,term:text,zh:'认证工业等级',searchIntent:'追求高精度和认证',active:false};
+    const normalized=storedKeywordFit(prior,input);
+    assert.equal(normalized.fit,'可采用');
+    assert.equal(keywordCandidateChecked(prior),true);
+    assert.doesNotMatch(normalized.zh+normalized.searchIntent,/认证|等级|精度/u);
+    assert.equal(normalizeMarketingKeyword({...prior,userSelected:false}).active,false);
+    assert.equal(normalizeMarketingKeyword(normalized),normalized);
+  }
+  const old={...term,term:'profissional',id:'original',origin:'市场原词',active:false};
+  const market={suggestions:[{站点:'BR',关键词:'equipamento profissional'}]};
+  const extracted=await extractKeywords(project,[],market,async()=>({terms:[old]}));
+  assert.equal(extracted[0].zh,'专业用');
+  assert.equal(extracted[0].active,true);
+  assert.equal(keywordExtractionChanges([old],extracted,input,'batch',true)[0].active,true);
+  assert.equal(keywordExtractionChanges([old],[],input,'batch',true)[0].active,true);
+  const manual=await classifyManualKeywords(project,[],[old.term],async()=>({terms:[old]}));
+  assert.equal(manual[0].fit,'可采用');
+});
+
+test('认证、安全、工业等级及性能词不能靠普通用途修饰词取得本品依据',async()=>{
+  for (const text of ['profissional certificado','segurança profissional','professional industrial grade',
+    'precisión profesional','for everyday use outdoors','uso diário à prova de água']) {
+    const prior={...term,term:text,active:false};
+    assert.equal(normalizeMarketingKeyword(prior),prior);
+    assert.equal(keywordCandidateChecked(prior),false);
+  }
+  const claim={...term,term:'profissional certificado',fit:'可采用',origin:'市场原词',intent:'用途场景'};
+  assert.equal(storedKeywordFit(claim,keywordInputs(project,[],{})).fit,'待核实');
+});
 
 for (const [market, site, foreign, title] of [['br','MLB','MLM','secador de cabelo'],['mx','MLM','MLB','secadora de cabello']]) {
   test(market+' 仅凭同站蓝鲸标题可提词，异市场及美国原文只能用于参考',async()=>{
@@ -36,6 +84,16 @@ test('旧联想词的站点、商品号与网址须能定位同一目标市场',
   assert.deepEqual(sources.map(s=>s.local),[false,false,false,false,false,false,true,true,true,false]);
 });
 
+test('抽取买家会搜的短语，商品说明和操作整句只作证据',async()=>{
+  const source={candidates:[{站点:'MX',标题:'Secadora de cabello',详细描述:'Incluye una boquilla concentradora. Guarda la secadora en un cajón.'}]};
+  const items=['incluye una boquilla concentradora','guarda la secadora en un cajón','boquilla concentradora'];
+  const rows=await extractKeywords({market:'mx',name:'吹风机'},[],source,async()=>({
+    terms:items.map(value=>({...term,term:value,sourceKeys:['K2']}))
+  }));
+  assert.deepEqual(rows.map(row=>row.term),['boquilla concentradora']);
+  assert.match(rows[0].evidence,/Incluye una boquilla concentradora/);
+});
+
 test('目标市场词组可按主副类归档，缺少本品依据的词默认不采用',async()=>{
   const rows=await extractKeywords(project,[],evidence,async()=>({terms:[term]}));
   assert.equal(rows[0].active,false);
@@ -44,9 +102,34 @@ test('目标市场词组可按主副类归档，缺少本品依据的词默认�
   assert.match(rows[0].evidence,/secador com difusor/);
 });
 
+test('补采和重提保留旧词顺序与取消记录，依据新通过的词和新词默认选中',()=>{
+  const old=[
+    {id:'1',term:'Secadores',fit:'可采用',userSelected:true,active:false},
+    {id:'2',term:'difusor',fit:'待核实',active:false},
+    {id:'3',term:'filtro',fit:'可采用',active:true},
+    {id:'4',term:'cabo',fit:'可采用',active:true}
+  ];
+  const fresh=['leve','filtro','difusor','secador','cores'].map(term=>({term,
+    fit:['filtro','cores'].includes(term)?'待核实':'可采用',active:!['filtro','cores'].includes(term)}));
+  for (const reviewing of [false,true]) {
+    const changes=keywordExtractionChanges(old,fresh,{market:'br',facts:[]},'batch',reviewing);
+    assert.deepEqual(changes.filter(r=>!r.superseded).map(r=>[r.term,r.active]),[
+      ['secador',false],['difusor',true],['filtro',false],['leve',true],['cores',false]
+    ]);
+    assert.deepEqual(changes.slice(0,3).map(r=>r.id),['1','2','3']);
+    assert.equal(changes[0].userSelected,false);
+    assert.equal(changes.some(r=>r.id==='4' && r.superseded),!reviewing);
+  }
+  const reset=keywordExtractionChanges(old,fresh,{market:'br',facts:[]},'batch',false,{resetSelection:true});
+  assert.deepEqual(reset.filter(r=>!r.superseded && r.active).map(r=>r.term),['secador','difusor','leve']);
+  assert.ok(reset.find(r=>r.id==='4').superseded);
+});
+
 test('已采用且适用的词供标题选用，兼容曾标注后台的旧词',async()=>{
   const suggestion={...term,layer:'同义词',fit:'可采用',reason:'本品已确认随附风罩'};
-  const [row]=await extractKeywords(project,[],evidence,async()=>({terms:[suggestion]}));
+  await assert.rejects(extractKeywords(project,[],evidence,async()=>({terms:[suggestion]})),/已确认事实/);
+  const [row]=await extractKeywords(project,[{field:'随箱配件',value:'含扩散风罩'}],evidence,
+    async()=>({terms:[{...suggestion,factKeys:['F1']}]}));
   assert.ok(canUseInListing(row));
   assert.ok(canUseInListing({term:'secador',active:true,placement:'ST',layer:'后台补充'}));
   for(const key of ['placement','frontRequired','useST']) assert.ok(!(key in row));
@@ -86,12 +169,13 @@ test('当地原话可与已确认本品参数拓展组合，逐项区分原文�
 });
 
 test('首轮有效词保留，错误词只补一次；补词重复、缺证或调用失败均保留有效子集',async()=>{
-  const valid={...term,term:'secador',zh:'吹风机',fit:'可采用',placement:'标题',layer:'核心',frontRequired:true};
+  const valid={...term,term:'secador',zh:'吹风机',intent:'品类主体',intentSecondary:'',fit:'可采用',placement:'标题',layer:'核心',frontRequired:true};
   const invalid={...valid,term:'inventado'};
   const repaired={...valid,term:'difusor',fit:'待核实',placement:'暂不使用',frontRequired:false};
   for (const fix of ['partial','empty','failed']) {
     let calls=0;
     const rows=await extractKeywords(project,[],evidence,async prompt=>{
+      if (prompt.includes('所有候选关键词的语义同义关系')) return {groups:[]};
       if (++calls===1) return {terms:[valid,invalid]};
       assert.match(prompt,/仅修复下列无效词/);
       assert.match(prompt,/"已保留":\["secador"\]/);

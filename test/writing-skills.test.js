@@ -5,19 +5,19 @@ import { evaluate as title } from '../skills/title-generation/scripts/validate.j
 import { evaluate as bullets, verifySpecifications } from '../skills/five-point-writing/scripts/validate.js';
 import { evaluate as detail } from '../skills/detailed-description/scripts/validate.js';
 
-test('新标题逐项核对当地品名、关键参数、需求和使用场景',()=>{
+test('新标题核对品名、选购需求及实际采用的场景短语',()=>{
   const material={product:{name:'Secador'},keywords:[{layer:'属性',placement:'标题'},{layer:'场景',placement:'标题'}]};
   assert.equal(title(exampleTitle,material).count,199);
-  for (const coverage of [{...exampleTitle.coverage,scene:''},{...exampleTitle.coverage,need:'防过热'}])
+  for (const coverage of [{...exampleTitle.coverage,scene:'编造的场景'},{...exampleTitle.coverage,need:'防过热'}])
     assert.throws(()=>title({...exampleTitle,coverage},material),/coverage/);
 });
 
-test('详情首选的可用场景与本品铭牌参数也进入标题覆盖，未采用词和未知规格不触发',()=>{
+test('勾选场景词不强制标题写用途，已知关键规格仍可用于选型',()=>{
   const facts=[{field:'铭牌电压',value:'220 V'}];
   const scene={term:'para uso doméstico',fit:'可采用',placement:'详细描述',layer:'场景'};
   const material={product:{name:'Secador'},facts,keywords:[scene]};
   const without=(field)=>({...exampleTitle,coverage:{...exampleTitle.coverage,[field]:''}});
-  assert.throws(()=>title(without('scene'),material),/coverage.scene/);
+  assert.equal(title(without('scene'),material).text,exampleTitle.text);
   assert.throws(()=>title(without('parameter'),material),/coverage.parameter/);
   const onlyBackground={product:material.product,keywords:[{...scene,active:false},{...scene,fit:'待核实'}],
     facts:[{field:'铭牌电压',value:'未知'},{field:'电源线长度',value:'18 cm'}]};
@@ -29,6 +29,8 @@ test('中文词组对应标题中的连续原文，旧生成结果可使用确�
   const raw = { text: 'Ventilador '.padEnd(198, 'a'), zh: '桌面风扇' };
   const kws = { keywords: [{ term: 'Ventilador', zh: '风扇' }] };
   assert.deepEqual(title(raw, kws).roles, [{ term: 'Ventilador', zh: '风扇' }]);
+  const ordinary={text:'Ventilador profissional '.padEnd(198,'a'),zh:'专业用风扇',roles:[{term:'profissional',zh:'认证工业级'}]};
+  assert.deepEqual(title(ordinary,{}).roles,[{term:'profissional',zh:'专业用'}]);
   assert.throws(
     () => title({ ...raw, roles: [{ term: 'inexistente', zh: '不存在' }] }, { keywords: [] }),
     /词组/
@@ -56,6 +58,16 @@ test('五点保留类型和各条事实编号，允许 5–7 条核心卖点，�
     /事实/
   );
   assert.throws(() => bullets({ points: [...points.slice(0, 4), points[0]] }, { facts }), /重复/);
+});
+
+test('中文、巴葡和墨西哥西语五点均拒绝购前核实、括号注释和避免买错',()=>{
+  const good=['Alinhe os azulejos','Ajuste a altura','Use a trava','Marque na parede','Prenda o suporte']
+    .map(text=>({text,zh:'可沿基准线对齐瓷砖。',type:'使用方式'}));
+  for(const bad of [{text:'Evite comprar o modelo errado'},{text:'Evita comprar el modelo equivocado'},
+    {text:'Verifique a cor antes de comprar'},{zh:'避免因型号名称误解光线颜色而买错'},
+    {zh:'绿色激光（仅外壳为蓝色）'},{zh:'需先核实电池规格'}]) {
+    assert.throws(()=>bullets({points:[{...good[0],...bad},...good.slice(1)]}),/实际使用价值/);
+  }
 });
 
 test('详细描述按原顺序拼接双语自然段，对发布正文执行独立校验', () => {
@@ -115,13 +127,13 @@ test('跨市场规格只从本品和已确认上游核对，支持中文单位�
   assert.throws(() => verifySpecifications({ text: '1800 W', zh: '1800瓦' }, material), /规格/);
 });
 
-test('标题和详情的初稿与优化按栏目重新读取规则，空引用和实际采用的编号分别留在对应版本', async (t) => {
+test('标题和详情的初稿与优化按栏目读取迭代方法并按版本保存引用', async (t) => {
   const { mkdtemp, rm } = await import('node:fs/promises');
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
   const { createProject, commitProject } = await import('../lib/project-workbook.js');
   const { execute } = await import('../skills/workflow/run.js');
-  const root = await mkdtemp(join(tmpdir(), 'wb-category-rules-'));
+  const root = await mkdtemp(join(tmpdir(), 'wb-category-methods-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const [stage, sheet, copy] of [['title','标题',exampleTitle], ['description','详细描述',exampleDescription]]) {
     const book = await createProject({market:'br', category:'MLB5412', price:99, name:'吹风机', projectsDir:root,
@@ -130,29 +142,33 @@ test('标题和详情的初稿与优化按栏目重新读取规则，空引用�
     await commitProject(book.file, {expectedRevision:book.revision, project:{flow:stage},
       stages:Object.fromEntries(prior.map(name => [name,{status:'confirmed'}])),
       append:{关键词:[{id:'keyword',batch:book.project.batch,...exampleTerm('Secador de cabelo')}],
+        官网竞品:[{id:'peer-title',商品ID:'MLB123456',平台:'美客多',站点:'BR',标题:'Secador de cabelo com difusor',batch:book.project.batch},
+          {id:'old-title',商品ID:'MLB654321',平台:'美客多',站点:'BR',标题:'Título antigo',batch:'old'}],
         ...(stage === 'description' && {标题:[{id:'current',text:exampleTitle.text,version:'title-v1'}],
           五点:[{id:'current',text:'Uso após o banho',version:'points-v1'}]})}});
     const versions = [];
     for (const revision of [false, true]) {
-      const ruleId = stage + (revision ? '-new' : '-initial');
+      const methodId = stage + (revision ? '-new' : '-initial');
       const result = await execute({action:'write',file:book.file,root,data:{stage,feedback:revision ? '调整写法' : ''}}, null, {
         cases:async (action, query) => {
           assert.deepEqual([action, query.market, query.categoryId, query.stage], ['select','br','MLB5412', stage]);
-          return {cases:[], rules:[{id:ruleId,stage,available:true,text:'先写场景',scope:'有实际场景'},
-            {id:'wrong-stage',stage:'bullets',available:true}, {id:'no-evidence',stage,available:false}]};
+          return {cases:[],methods:[{id:methodId,stage,caseId:'case',projectId:'earlier',version:'v1',changes:[],suggestions:['先写用途']}]};
         },
         ask:async prompt => {
           const material = JSON.parse(prompt.split('\n').findLast(line => line.startsWith('{"product":')));
-          assert.deepEqual(material.categoryRules, [{id:ruleId,text:'先写场景',scope:'有实际场景'}]);
+          assert.deepEqual(material.iterationMethods.map(m=>m.id),[methodId]);
+          assert.equal(material.categoryRules,undefined);
           assert.equal(Boolean(material.previous),revision);
-          return {...copy,usedRuleIds:revision ? [ruleId] : []};
+          if (stage==='title') assert.deepEqual(material.competitorTitles,[{id:'peer-title',platform:'美客多',market:'BR',title:'Secador de cabelo com difusor'}]);
+          return {...copy,usedMethodIds:revision ? [methodId] : [],...(stage==='title' && {inputIds:['peer-title']})};
         }
       });
       const version = result.sheets[sheet].find(row => row.id === 'current').version;
       assert.ok(!versions.includes(version));
       versions.push(version);
-      const refs = result.sheets.案例引用.filter(row => row.stage === stage && row.kind === 'categoryRule');
-      assert.deepEqual(refs.map(row => [row.version,row.ruleId]), revision ? [[version,ruleId]] : []);
+      if (stage==='title') assert.ok(result.stages.title.inputs.includes('官网竞品:peer-title'));
+      const refs = result.sheets.案例引用.filter(row => row.stage === stage && row.kind === 'iterationMethod');
+      assert.deepEqual(refs.map(row => [row.version,row.methodId]), revision ? [[version,methodId]] : []);
     }
   }
 });
@@ -201,11 +217,6 @@ test('写作入口读取五点方法和模板，隔离旧批材料，错误引�
       return {
         methods: [{id:'M1', caseId:'a', projectId:'earlier', version:'published', stage:'bullets', changes:['先说用途'], suggestions:['对应买家问题']},
           {id:'M2', stage:'title'}],
-        rules: [
-          {id:'R1',stage:'bullets',available:true,text:'先写如何调节',scope:'已确认可调节'},
-          {id:'R2',stage:'bullets',available:true,text:'先写使用场景',scope:'有对应场景'},
-          {id:'R3',stage:'title',available:true}, {id:'R4',stage:'bullets',available:false}
-        ],
         cases: [{ id: 'a', platform: 'mercadolibre', title: '参考风扇', bullets: ['Uso sobre a mesa'],
           description: 'Texto de descrição',
           points: [{ id: 'p', text: '先说用途', scope: '可调节商品', stages: ['bullets'] }] },
@@ -213,6 +224,7 @@ test('写作入口读取五点方法和模板，隔离旧批材料，错误引�
       };
     },
     ask: async (prompt) => {
+      if (prompt.includes('核验候选卖点与本品原文')) return {supported:JSON.parse(prompt.split('\n').find(line=>line.startsWith('[{"number":'))).map(c=>c.number)};
       const material = JSON.parse(prompt.split('\n').findLast(x => x.startsWith('{"product":')));
       if (prompt.includes('提取本批卖点候选')) {
         return {candidates: material.facts.map(f => ({...exampleMapping(f.value,f.value),themeKey:f.value, point:f.value, feature:f.value,
@@ -220,7 +232,6 @@ test('写作入口读取五点方法和模板，隔离旧批材料，错误引�
       }
       attempts++;
       assert.deepEqual(material.iterationMethods.map(row => row.id), ['M1']);
-      assert.deepEqual(material.categoryRules.map(rule => rule.id), ['R1','R2']);
       assert.deepEqual(material.referenceSections, [{
         caseId: 'a', platform: 'mercadolibre', section: '页面要点', excerpt: 'Uso sobre a mesa'
       }, {
@@ -245,7 +256,7 @@ test('写作入口读取五点方法和模板，隔离旧批材料，错误引�
         ].map((text,i) => ({ text, zh: '操作说明', type: '使用方式', candidateId:material.sellingCandidates[i].id,
           factIds: material.sellingCandidates[i].factIds })),
         inputIds: [factId, 'obs'],
-        used: ['a/p'], usedMethodIds:['M1'], usedRuleIds: [attempts === 1 ? 'R4' : material.previous ? 'R2' : 'R1']
+        used: ['a/p'], usedMethodIds:[attempts === 1 ? 'unknown' : 'M1']
       };
     }
   };
@@ -261,8 +272,6 @@ test('写作入口读取五点方法和模板，隔离旧批材料，错误引�
   const version = saved.sheets.五点.find((r) => r.id === 'current').version;
   assert.deepEqual(saved.sheets.案例引用.filter(r => r.version === version && r.kind === 'iterationMethod')
     .map(r => [r.methodId,r.sourceVersion]), [['M1','published']]);
-  assert.deepEqual(saved.sheets.案例引用.filter(r => r.version === version && r.kind === 'categoryRule')
-    .map(r => [r.ruleId,r.text]), [['R1','先写如何调节']]);
   assert.ok(
     saved.sheets.案例引用.some((r) => r.version === version && r.caseId === 'a' && r.pointId === 'p')
   );
@@ -273,8 +282,8 @@ test('写作入口读取五点方法和模板，隔离旧批材料，错误引�
   const revised = await write('先说明调节方式，再补使用场景');
   const revisedVersion = revised.sheets.五点.find(row => row.id === 'current').version;
   assert.notEqual(revisedVersion, version);
-  assert.deepEqual(revised.sheets.案例引用.filter(row => row.kind === 'categoryRule')
-    .map(row => [row.version, row.ruleId]), [[version, 'R1'], [revisedVersion, 'R2']]);
+  assert.deepEqual(revised.sheets.案例引用.filter(row => row.kind === 'iterationMethod')
+    .map(row => [row.version, row.methodId]), [[version, 'M1'], [revisedVersion, 'M1']]);
   await commitProject(revised.file, {expectedRevision:revised.revision, stages:{selling:{status:"confirmed"}}, append:{卖点提取:[{...saved.sheets.卖点提取[0],active:false}]}});
   await assert.rejects(
     execute({ action:'write', file:saved.file, root, data:{stage:'points'} }, null, {

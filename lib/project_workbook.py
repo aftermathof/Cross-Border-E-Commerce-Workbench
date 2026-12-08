@@ -20,6 +20,7 @@ from io import BytesIO
 from functools import lru_cache
 from pathlib import Path
 from xml.etree import ElementTree as ET
+from xml.dom.minidom import parseString
 from zipfile import BadZipFile, ZipFile
 
 from openpyxl import Workbook, load_workbook
@@ -27,6 +28,7 @@ from openpyxl.styles import Font
 from openpyxl.utils.exceptions import IllegalCharacterError, InvalidFileException
 import project_views
 from competitor_images import deduplicate_media
+from workbook_images import IMAGE_SHEET, studio_bytes, studio_rows, legacy_image_directory, needs_image_migration, migrate_studio_categories
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -91,9 +93,9 @@ def price(value):
     try:
         number = float(value)
     except (ValueError, TypeError):
-        invalid("当地折后价须为大于 0 的数字。")
+        invalid("价格须为大于 0 的数字。")
     if isinstance(value, bool) or not math.isfinite(number) or number <= 0:
-        invalid("当地折后价须为大于 0 的数字。")
+        invalid("价格须为大于 0 的数字。")
     return number
 
 
@@ -125,20 +127,26 @@ def same_number_forms(query, value, market):
     return len(candidate)==len(query) and all(left & right for left,right in zip(query,candidate))
 
 
+def sheet_member(archive, name):
+    main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    rel = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+    sheets = ET.fromstring(archive.read("xl/workbook.xml")).iter(main+"sheet")
+    sheet = next((item for item in sheets if item.get("name")==name),None)
+    if sheet is None:
+        return None
+    links = ET.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
+    target = next(r.get("Target") for r in links if r.get("Id")==sheet.get(rel+"id"))
+    return posixpath.normpath(posixpath.join("xl",target)).lstrip("/")
+
+
 def category_rows(path, market_name):
     # The supplied catalog contains over 80,000 rich-text strings. Only cell
     # text is needed for lookup; instantiating formatted cells is much slower.
     main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
-    rel = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
     with ZipFile(path) as source:
-        workbook = ET.fromstring(source.read("xl/workbook.xml"))
-        sheet = next((s for s in workbook.iter(main+"sheet") if s.get("name")==market_name),None)
-        if sheet is None:
+        target = sheet_member(source,market_name)
+        if target is None:
             malformed(f"品类表缺少「{market_name}」工作表。")
-        rid = sheet.get(rel+"id")
-        links = ET.fromstring(source.read("xl/_rels/workbook.xml.rels"))
-        target = next(r.get("Target") for r in links if r.get("Id")==rid)
-        target = target.lstrip("/") if target.startswith("/") else posixpath.normpath("xl/"+target)
         shared = []
         if "xl/sharedStrings.xml" in source.namelist():
             with source.open("xl/sharedStrings.xml") as strings:
@@ -348,7 +356,7 @@ def read_rows(ws, previous, labels, stage=None):
 
 def read_project_info(ws, previous, labels):
     reverse = {v:k for k,v in labels.items()}
-    reverse.update({"本地售价":"price","当地折后价":"price"})
+    reverse.update({"价格":"price","本地售价":"price","当地折后价":"price"})
     result = {}
     for row in ws.iter_rows(min_row=2):
         label = row[0].value
@@ -361,7 +369,7 @@ def read_project_info(ws, previous, labels):
             malformed(f"项目信息字段「{label}」重复。")
         result[key] = decode(row[1:],previous.get(key),f"项目信息 {label}")
     if any(result.get(key) in (None,"") for key in ["name","price","market"]):
-        malformed("品名、市场和当地折后价必须完整。")
+        malformed("品名、市场和价格必须完整。")
     result["market"] = normalize_market(result["market"])
     result["price"] = price(result["price"])
     return result
@@ -391,12 +399,19 @@ def persisted_state(wb):
             state.setdefault("publishedFeedbackRevision",state["revision"])
         state["sheets"].setdefault("卖点提取",[])
         state["sheets"].setdefault("本品复盘",[])
+        state.setdefault("imageStudio", {})
         return state
     except (ValueError, TypeError, zlib.error, KeyError) as exc:
         malformed(f"无法读取版本快照：{exc}")
 
 
-def save(path, wb, state, expected_hash, changed):
+def snapshot_values(state):
+    raw = dump(state).encode()
+    blob = base64.b64encode(zlib.compress(raw)).decode()
+    return [signature(raw), *[blob[n:n+CHUNK] for n in range(0,len(blob),CHUNK)]]
+
+
+def save(path, wb, state, expected_hash, changed, studio_image_data=None):
     excel_guard(path)
     if wb[META]["A1"].value=="workbench/1":
         # Reconciliation has already recovered both edited cells and structural
@@ -435,32 +450,73 @@ def save(path, wb, state, expected_hash, changed):
                 wb.remove(original)
             for name in project_views.VIEWS.keys()-old_views.keys():
                 if name in wb:
-                    wb[name].title = "原工作表_"+name
+                    original = wb[name]
+                    original.title = "原工作表_"+name
+                    original.sheet_state = "hidden"
         for index,name in enumerate(project_views.VIEWS):
             if name not in wb:
                 wb.create_sheet(name,index)
             elif wb.index(wb[name])!=index:
                 wb.move_sheet(name,index-wb.index(wb[name]))
-    project_views.render(wb,state,path.parent.resolve())
+    project_views.render(wb,state,path,changed,studio_image_data)
     state.pop("labels",None)
     state.pop("displayed",None)
     ws = wb[META]
     ws.delete_rows(1,ws.max_row)
-    raw = dump(state).encode()
-    blob = base64.b64encode(zlib.compress(raw)).decode()
-    for i,value in enumerate(["workbench/2",signature(raw),*[blob[n:n+CHUNK] for n in range(0,len(blob),CHUNK)]],1):
+    for i,value in enumerate(["workbench/2", *snapshot_values(state)],1):
         cell = ws.cell(i,1,value)
         cell.data_type = "s"
         cell.font = TEXT_FONT
     ws["B1"] = project_views.LAYOUT_VERSION
     ws.sheet_state = "veryHidden"
+    def write(stream):
+        wb.save(stream)
+        if len(wb[project_views.RESEARCH]._images)+len(wb[project_views.SELECTED]._images)>1:
+            deduplicate_media(stream)
+    return atomic_save(path,expected_hash,write)
+
+
+def save_reference_choices(path, raw, state, old_hash):
+    # Selection changes live solely in the signed snapshot. Preserve the original
+    # worksheet and drawing parts, including edits and images added in Excel.
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    values = snapshot_values(state)
+    def write(stream):
+        with ZipFile(BytesIO(raw)) as original, ZipFile(stream,"w") as result:
+            member = sheet_member(original,META)
+            with parseString(original.read(member)) as doc:
+                grid = doc.getElementsByTagNameNS(main,"sheetData")[0]
+                rows = list(grid.getElementsByTagNameNS(main,"row"))
+                style = rows[1].getElementsByTagNameNS(main,"c")[0].getAttribute("s")
+                for row in rows[1:]:
+                    grid.removeChild(row)
+                prefix = grid.prefix + ":" if grid.prefix else ""
+                for i,value in enumerate(values,2):
+                    row = grid.appendChild(doc.createElementNS(main,prefix+"row"))
+                    row.setAttribute("r",str(i))
+                    cell = row.appendChild(doc.createElementNS(main,prefix+"c"))
+                    cell.setAttribute("r","A"+str(i))
+                    cell.setAttribute("t","inlineStr")
+                    if style:
+                        cell.setAttribute("s",style)
+                    inline = cell.appendChild(doc.createElementNS(main,prefix+"is"))
+                    text = inline.appendChild(doc.createElementNS(main,prefix+"t"))
+                    text.appendChild(doc.createTextNode(value))
+                for dimension in doc.getElementsByTagNameNS(main,"dimension"):
+                    dimension.setAttribute("ref",f"A1:B{len(values)+1}")
+                metadata = doc.toxml(encoding="utf-8")
+            result.comment = original.comment
+            for info in original.infolist():
+                result.writestr(info,metadata if info.filename==member else original.read(info))
+    return atomic_save(path,old_hash,write)
+
+
+def atomic_save(path, expected_hash, write):
     tmp = None
     try:
         fd,tmp = tempfile.mkstemp(suffix=".tmp", prefix=".wb-",dir=path.parent)
         with os.fdopen(fd,"w+b") as stream:
-            wb.save(stream)
-            if len(wb[project_views.RESEARCH]._images)+len(wb[project_views.SELECTED]._images)>1:
-                deduplicate_media(stream)
+            write(stream)
             stream.flush()
             os.fsync(stream.fileno())
             stream.seek(0)
@@ -489,7 +545,7 @@ def save(path, wb, state, expected_hash, changed):
 
 def public(path, state, dirty=False):
     return {"file":str(path), "id":state["id"], "projectUid":state.get("projectUid"), "revision":state["revision"], "project":state["project"], "sheets":state["sheets"], "libraryStatuses":state.get("libraryStatuses",{}),
-            "stages":state["stages"], "pendingChanges":state["pendingChanges"], "externalDirty":dirty}
+            "stages":state["stages"], "imageStudio":state.get("imageStudio", {}), "pendingChanges":state["pendingChanges"], "externalDirty":dirty}
 
 
 def history(state, source, changes, feedback=None, assistant_feedback=None):
@@ -512,6 +568,13 @@ def row_changes(sheet, previous, current):
 
 
 def affected(stage, ref, before, after):
+    # Supplier questionnaire edits do not change any product claim used by a confirmed draft.
+    if ref.startswith("本品资料:") and all(row is None or (isinstance(row, dict) and
+            row.get("confirmed") is False and not row.get("value")) for row in (before, after)):
+        return False
+    if ref.startswith("竞品分析:") and isinstance(before, dict) and isinstance(after, dict):
+        if all(before.get(k) == after.get(k) for k in (before.keys() | after.keys()) - {"question", "questionId", "questionIds"}):
+            return False
     refs = [*stage.get("inputs",[]), *stage.get("outputs",[])]
     if ref in refs or ref.split(":",1)[0] in refs:
         return True
@@ -683,7 +746,7 @@ def new_project(options, origin=None):
             key = f"{prefix}_{suffix:02d}"
             path = projects_dir/(key + ".xlsx")
             folder = projects_dir/key
-            if not os.path.lexists(path) and not os.path.lexists(folder):
+            if not os.path.lexists(path) and not os.path.lexists(folder) and not os.path.lexists(legacy_image_directory(path)):
                 return write_new_project(path, options, cat, name, market, parsed_price, origin)
             existing_path = path if path.is_file() else folder/path.name
             if origin and existing_path.is_file() and existing_path.resolve() == existing_path:
@@ -707,7 +770,7 @@ def write_new_project(path, options, cat, name, market, parsed_price, origin):
         project = {"name":name, "market":market, "price":parsed_price, "currency":"BRL" if market=="BR" else "MXN",
                    "flow":"collection", "batch":uuid.uuid4().hex,
                    **{k:cat[k] for k in CATEGORY_FIELDS}}
-        state = {"id":key, "projectUid":uuid.uuid4().hex, "revision":0, "project":project, "sheets":{s:[] for s in SHEETS}, "stages":{}, "pendingChanges":None, "labels":{}, "batches":{}, "origin":origin}
+        state = {"id":key, "projectUid":uuid.uuid4().hex, "revision":0, "project":project, "imageStudio":{}, "sheets":{s:[] for s in SHEETS}, "stages":{}, "pendingChanges":None, "labels":{}, "batches":{}, "origin":origin}
         if options.get("sampleLimit"):
             project["sampleLimit"] = options["sampleLimit"]
         facts = options.get("facts") or []
@@ -735,6 +798,14 @@ def apply_commit(state, req):
     if not isinstance(update,dict):
         invalid("project 须为字段对象。")
     changes,touched,outputs = apply_rows(state,req.get("append",{}))
+    if req.get("studioImageData"):
+        touched.add(IMAGE_SHEET)
+    if "imageStudio" in req and req["imageStudio"] != state.get("imageStudio", {}):
+        studio = req["imageStudio"]
+        studio_rows(studio)
+        changes.append((IMAGE_SHEET, state.get("imageStudio"), studio))
+        state["imageStudio"] = studio
+        touched.add(IMAGE_SHEET)
     if req.get("libraryStatuses"):
         state.setdefault("libraryStatuses",{}).update(req["libraryStatuses"])
         touched.add(project_views.SELECTED)
@@ -799,8 +870,8 @@ def verified_discount(row,currency):
     currency_fields = [source[k] for source in (row,raw) for k in ("币种","货币","货币单位","currency","Currency") if source.get(k)]
     if any(str(v).strip().upper()!=currency for v in currency_fields):
         return None
-    if currency_fields and row.get("价格依据") and row.get("折后价") is not None:
-        value = row["折后价"]
+    if currency_fields and row.get("价格依据") and project_views.listing_price(row) is not None:
+        value = project_views.listing_price(row)
     else:
         names = {"折后价","折后售价","当地折后价","折后价格","优惠后价格","discounted price","preço com desconto","precio con descuento"}
         value = None
@@ -891,12 +962,21 @@ def run(action, req):
             excel_guard(target)
             if os.path.lexists(target):
                 invalid("目标项目工作簿已存在，请核对两份文件。")
-            if set(folder.iterdir()) != {source}:
+            image_source = legacy_image_directory(source)
+            contents = set(folder.iterdir())
+            if image_source.parent in contents and image_source.is_dir() and set(image_source.parent.iterdir()) == {image_source}:
+                contents.remove(image_source.parent)
+            if contents != {source}:
                 invalid("项目目录包含其他资料，请保留原目录以供继续使用。")
-            workbook = load_workbook(source, read_only=True)
+            raw = source.read_bytes()
+            workbook = load_workbook(BytesIO(raw))
             try:
-                if persisted_state(workbook)["id"] != source.stem:
+                state = persisted_state(workbook)
+                if state["id"] != source.stem:
                     invalid("工作簿项目编号与文件名不符。")
+                if needs_image_migration(workbook,state):
+                    touched = reconciliation(workbook,state)
+                    save(source,workbook,state,signature(raw),touched | {IMAGE_SHEET})
             finally:
                 workbook.close()
             if os.name == "nt":
@@ -905,9 +985,12 @@ def run(action, req):
                 os.link(source, target)
                 source.unlink()
             try:
+                if image_source.is_dir():
+                    image_source.rmdir()
+                    image_source.parent.rmdir()
                 folder.rmdir()
             except OSError:
-                pass  # Another user may have added a file after the check.
+                pass  # Preserve old originals and any unreferenced user files in place.
         return {"file":str(target), "id":target.stem}
     if action == "trash":
         from send2trash import send2trash
@@ -923,11 +1006,14 @@ def run(action, req):
         with project_lock(file):
             excel_guard(file)
             try:
-                send2trash(str(file))
+                images = legacy_image_directory(file)
+                send2trash([str(file), str(images)] if images.is_dir() else str(file))
             except OSError as exc:
                 raise Problem("TRASH_FAILED", "无法移入回收站，请关闭项目中已打开的文件后重试。") from exc
         if legacy:
             try:
+                if images.parent.is_dir():
+                    images.parent.rmdir()
                 folder.rmdir()
             except OSError:
                 pass  # Keep the directory when other user files remain.
@@ -935,7 +1021,7 @@ def run(action, req):
     path = Path(req["file"]).resolve()
     if not path.is_file():
         raise Problem("PROJECT_NOT_FOUND","找不到项目工作簿。")
-    read_only = action=="read" and req.get("readOnly") is True
+    read_only = action=="readStudioImage" or (action=="read" and req.get("readOnly") is True)
     with (nullcontext() if read_only else project_lock(path)):
         if not read_only:
             excel_guard(path)
@@ -945,9 +1031,21 @@ def run(action, req):
         wb = load_workbook(stream)
         try:
             state = persisted_state(wb)
+            if action == "readStudioImage":
+                data = studio_bytes(wb, state, path, req["confirmedFile"])
+                if data is None:
+                    raise Problem("IMAGE_NOT_FOUND", "项目中找不到这张图片。")
+                return {"data":base64.b64encode(data).decode("ascii")}
             touched = reconciliation(wb,state)
+            deduplicated = project_views.retire_duplicate_comparisons(state)
             if read_only:
                 return public(path,state,bool(touched))
+            if migrate_studio_categories(state.get("imageStudio", {})):
+                touched.add(IMAGE_SHEET)
+            if deduplicated:
+                touched.add("竞品分析")
+            if needs_image_migration(wb,state):
+                touched.add(IMAGE_SHEET)
             project = state["project"]
             if wb[META]["B1"].value != project_views.LAYOUT_VERSION and project.get("categoryId") and not project.get("localPath"):
                 try:
@@ -994,11 +1092,22 @@ def run(action, req):
                         raise Problem("BATCH_CONFLICT","该批次标识已提交了不同内容。")
                     return public(path,state)
                 validate_revision(state,req)
+                previous_studio = state.get("imageStudio", {})
+                previous_stages = deepcopy(state["stages"])
                 changed = apply_commit(state,req)
                 if batch:
                     state["batches"][batch] = digest
-                if changed:
-                    save(path,wb,state,old_hash,changed)
+                # Other studio operations (drafts, previews, confirmations) also
+                # change the visible 生图 sheet and must use the regular renderer.
+                choices_only = (changed == {IMAGE_SHEET,HISTORY}
+                    and set(req) <= {"file","expectedRevision","source","imageStudio"}
+                    and state["stages"] == previous_stages
+                    and {k:v for k,v in previous_studio.items() if k!="referenceChoices"} ==
+                        {k:v for k,v in state["imageStudio"].items() if k!="referenceChoices"})
+                if choices_only:
+                    save_reference_choices(path,raw,state,old_hash)
+                elif changed:
+                    save(path,wb,state,old_hash,changed,req.get("studioImageData"))
             elif action=="confirm":
                 validate_revision(state,req)
                 fork = confirm_changes(path,state,req)

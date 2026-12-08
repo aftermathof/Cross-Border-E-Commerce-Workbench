@@ -1,5 +1,5 @@
 interface:
   display_name: "美客多文案工作台"
-  short_description: "在项目 Excel 中管理巴西、墨西哥的竞品调研、双语文案和品类案例"
+  short_description: "从买家使用场景入手，完成竞品比较、双语文案与品类入库"
 policy:
   allow_implicit_invocation: false

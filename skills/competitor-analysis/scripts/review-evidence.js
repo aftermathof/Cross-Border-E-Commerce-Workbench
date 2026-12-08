@@ -1,5 +1,6 @@
 import { measurementUnit, measurementUnitPattern } from '../../../lib/listing-units.js';
 import { reviewProduct } from '../../review-analysis/scripts/themes.js';
+import { reviewPassages } from '../../review-analysis/scripts/passages.js';
 
 const fold = value => String(value ?? '').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().trim();
 const measured = new RegExp('\\d\\s*('+measurementUnitPattern+')','giu');
@@ -32,7 +33,14 @@ export function indexReviews(rows) {
 }
 
 export function themeReviews(theme, originals) {
-  return [...new Set(theme.reviewIds || [])].map(id=>({id,...originals.get(id)})).filter(r=>r.product===theme.商品身份);
+  return [...new Set(theme.reviewIds || [])].flatMap(id=>{
+    const r=originals.get(id);
+    if (!r || r.product!==theme.商品身份) return [];
+    const allowed=reviewPassages(r.text);
+    const passages=Array.isArray(theme.passages) ? theme.passages.filter(p=>p.reviewId===id && allowed.some(s=>s.includes(p.quote))).map(p=>p.quote) :
+      allowed.filter(p=>allowed.length===1 || theme.excerpt===p);
+    return [...new Set(passages)].map(text=>({...r,id,text}));
+  });
 }
 
 export function reviewCitations(themes, originals, identity, dimension, proposed=[]) {

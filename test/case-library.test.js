@@ -10,6 +10,13 @@ import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs
 import JSZip from 'jszip';
 import { runCaseAction } from '../lib/case-library.js';
 
+const snapshotReader = [
+  'import sys',
+  'sys.path.insert(0, '+JSON.stringify(fileURLToPath(new URL('../skills/case-library/',import.meta.url)))+')',
+  'from case_records import record_text',
+  'def snapshot_text(sheet): return record_text(sheet,None)'
+].join('\n');
+
 const point = { text: '按用途区分档位', scope: '可调速机型', stages: ['bullets'] };
 
 test('不同本品复用文件名仍分别入库，补链接及跨角色重入库更新原页', async t => {
@@ -38,67 +45,6 @@ test('不同本品复用文件名仍分别入库，补链接及跨角色重入�
   assert.equal((await run('list',base)).cases.length,2);
 });
 
-test('旧库同商品两页的已启用规则停用，补第二件同栏引文可恢复', async t => {
-  const {run} = await sandbox(t);
-  const peer = {...base,platform:'mercadolibre',productId:'MLB12345678',
-    url:'https://produto.mercadolivre.com.br/MLB-12345678-fan'};
-  const first = await run('archiveCompetitor',peer);
-  const extraId = 'own:'+'c'.repeat(32);
-  const rule = {id:'old-rule',stage:'title',text:'写明产品名',scope:'同类产品',
-    support:[first.id,extraId].map(caseId=>({caseId,quote:'Portable fan'})),counterexamples:[],status:'approved'};
-  execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-X','utf8','-c',[
-    'import json,sys','from openpyxl import load_workbook',
-    'w=load_workbook(sys.argv[1]); s=w.copy_worksheet(w.active); data=json.loads(s["C1"].value)',
-    'data.update(id=sys.argv[2],kind="own",versionId="v1",projectId="P"); s["C1"]=json.dumps(data)',
-    'r=w.create_sheet("写作规则"); r["F1"]=json.dumps({"rules":[json.loads(sys.argv[3])],"fingerprint":"old"})',
-    'w.save(sys.argv[1]); w.close()'
-  ].join('\n'),first.workbookPath,extraId,JSON.stringify(rule)]);
-  assert.equal((await run('ruleList',base)).rules[0].available,false);
-  assert.deepEqual((await run('select',{...base,stage:'title'})).rules,[]);
-  await assert.rejects(run('rulePropose',{...base,rules:[rule],fingerprint:'duplicate'}),/原文/);
-  const second = await run('archiveCompetitor',base);
-  const fixed = {...rule,support:[rule.support[0],{caseId:second.id,quote:'Portable fan'}]};
-  await run('rulePropose',{...base,rules:[fixed],fingerprint:'new'});
-  assert.deepEqual((await run('select',{...base,stage:'title'})).rules.map(r=>r.id),[rule.id]);
-  await run('archiveCompetitor',{...peer,title:'Edited original'});
-  assert.equal((await run('list',base)).cases.length,2);
-  assert.deepEqual((await run('select',{...base,stage:'title'})).rules,[]);
-});
-
-test('品类规则有两件商品同栏原文即可引用，重复提交不添行，依据缺失时停用', async t => {
-  const {run} = await sandbox(t);
-  const category = {market:'br',categoryId:'MLB123'};
-  assert.deepEqual(await run('ruleList',category), {rules:[],fingerprint:''});
-  const ids = await Promise.all(['B000000123','B000000124'].map(async productId => {
-    return (await run('archiveCompetitor',{...base,productId,url:'https://www.amazon.com/dp/'+productId})).id;
-  }));
-  const rule = {stage:'bullets',text:'介绍调速后给出使用场景',scope:'可调速机型',
-    support:ids.map(caseId => ({caseId,quote:'Adjustable speed'})),counterexamples:[]};
-  const propose = (rules,fingerprint) => run('rulePropose',{...category,rules,fingerprint});
-  await assert.rejects(propose([{...rule,support:rule.support.slice(0,1)}],'first'),/至少两件不同商品的同栏原文/);
-  await assert.rejects(propose([{...rule,support:[rule.support[0],rule.support[0]]}],'first'),/至少两件不同商品的同栏原文/);
-  await assert.rejects(propose([{...rule,stage:'title'}],'first'),/原文/);
-  const saved = (await propose([rule],'second')).rules[0];
-  assert.equal(Object.hasOwn(saved,'status'),false);
-  assert.equal(saved.available,true);
-  const {workbookPath} = await run('workbookPath',category);
-  execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-X','utf8','-c',[
-    'from openpyxl import load_workbook','import sys,json',
-    'w=load_workbook(sys.argv[1]); s=w["写作规则"]',
-    'assert [c.value for c in s[1][:5]]==["适用环节","写法","适用范围","支持案例及原文","反例及原文"]',
-    'assert s.max_column==6 and s.column_dimensions["F"].hidden and "status" not in json.loads(s["F1"].value)["rules"][0]',
-    'w.close()'
-  ].join('\n'),workbookPath]);
-  const selected = stage => run('select',{...category,stage}).then(result=>result.rules);
-  assert.deepEqual(await selected('bullets'),[saved]);
-  await propose([{...rule,scope:'新建议范围'}],'third');
-  assert.deepEqual(await selected('bullets'),[saved]);
-  assert.deepEqual(await selected('title'),[]);
-  assert.deepEqual((await run('ruleList',{...category,market:'mx'})).rules,[]);
-  await run('remove',{...category,id:ids[1]});
-  assert.deepEqual(await selected('bullets'),[]);
-  assert.equal((await run('ruleList',category)).rules[0].available,false);
-});
 const base = {
   kind: 'competitor', platform: 'amazon-us', productId: 'B000000123', market: 'br',
   categoryId: 'MLB123', categoryName: '手持风扇', localName:'Ventilador portátil', url: 'https://www.amazon.com/dp/B000000123',
@@ -117,6 +63,180 @@ async function sandbox(t) {
   const options = { casesDir: join(dir, 'cases'), previewDir: join(dir, 'previews') };
   return { dir, options, run: (action, payload) => runCaseAction(action, payload, options) };
 }
+
+test('本品与竞品支持图片先入库、单图替换和重试，文案归档及出库保留各图',async t=>{
+  const {run} = await sandbox(t);
+  const red = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADElEQVR4nGP8zwACAAYIAQFazwZIAAAAAElFTkSuQmCC','base64');
+  const blue = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAAEElEQVR4nGNgYPjPxMDAAAAFCwECGvPKwwAAAABJRU5ErkJggg==','base64');
+  for (const kind of ['competitor','own']) {
+    const product = kind === 'competitor' ? base : {...base,kind,platform:'mercadolibre',url:'',
+      projectId:'image-project',projectRevision:7,ownVersion:{id:'text@7',confirmed:true,title:base.title}};
+    const set = (key, present, data, location={}) => run('setCaseImage',{...product,imageKey:key,present,imageData:data,caption:key,prompt:'已确认的图稿',...location});
+    assert.deepEqual((await run('caseImageStatus',product)).archivedImages,[]);
+    const first = await set('a',true,red);
+    const firstFile = await readFile(first.workbookPath);
+    assert.ok((await set('a',true,red)).duplicate);
+    assert.deepEqual(await readFile(first.workbookPath),firstFile);
+    assert.deepEqual((await run('select',{...product,stage:'title'})).cases.filter(item=>item.id===first.id),[]);
+    const location = {position:5,imageCategory:'产品对比',galleryPosition:3};
+    await set('b',true,red,location);
+    assert.ok((await set('b',true,red)).duplicate);
+    await assert.rejects(set('b',true,red,{position:0}));
+    await set('a',true,blue);
+    await assert.rejects(set('a',true,Buffer.from('invalid image')));
+    const archived = await run(kind === 'competitor'?'archiveCompetitor':'archiveOwn',{...product,stage:'title'});
+    assert.equal(archived.sheet,first.sheet);
+    const inspect = () => {
+      const zip = readFile(first.workbookPath).then(bytes=>JSZip.loadAsync(bytes));
+      return zip.then(async workbook => Promise.all(workbook.file(/^xl\/media\/image/).map(file=>file.async('nodebuffer'))));
+    };
+    const images = await inspect();
+    assert.ok(images.some(data=>data.equals(red)) && images.some(data=>data.equals(blue)));
+    assert.deepEqual((await run('caseImageStatus',product)).archivedImages.map(img=>img.key),['a','b']);
+    const archivedImages = (await run('list',product)).cases.find(item=>item.id===first.id).archivedImages;
+    assert.equal(archivedImages[0].position,undefined);
+    for (const [key,value] of Object.entries(location)) assert.equal(archivedImages[1][key],value);
+    const read = imageKey => run('readCaseImage',{...product,caseId:first.id,imageKey});
+    assert.deepEqual(await read('a'),{data:blue.toString('base64'),sha256:archivedImages[0].sha256});
+    assert.deepEqual(await read('b'),{data:red.toString('base64'),sha256:archivedImages[1].sha256});
+    await assert.rejects(read('missing'));
+    await assert.rejects(run('readCaseImage',{...product,caseId:'missing',imageKey:'a'}));
+    const excelTitle = (edit) => execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-B','-X','utf8','-c',[
+      'import sys','from openpyxl import load_workbook','w=load_workbook(sys.argv[1]); s=w[sys.argv[2]]',
+      'cell=next(row[1] for row in s if row[0].value=="标题")',
+      edit ? 'cell.value="手改可见标题"; w.save(sys.argv[1])' : 'assert cell.value=="手改可见标题"',
+      'w.close()'
+    ].join('\n'),first.workbookPath,first.sheet]);
+    if (kind === 'own') excelTitle(true);
+    if (kind === 'competitor') await run('removeCompetitorSection',{...product,id:first.id,stage:'title'});
+    await set('a',false);
+    assert.ok((await set('a',false)).duplicate);
+    assert.deepEqual((await run('caseImageStatus',product)).archivedImages.map(img=>img.key),['b']);
+    await set('b',false);
+    const item = (await run('list',product)).cases.find(item=>item.id===first.id);
+    if (kind === 'own') {
+      assert.equal(item.title,product.title);
+      excelTitle(false);
+      execFileSync(process.env.WORKBENCH_PYTHON || 'python', ['-B','-X','utf8','-c',
+        'import sys;from openpyxl import load_workbook;w=load_workbook(sys.argv[1]);g=w["图片"];assert list(g.values)==[("图片序号","种类","图片","提示词")] and not g._images;w.close()',first.workbookPath]);
+    }
+    else assert.equal(item,undefined);
+  }
+});
+
+test('旧商品页嵌图迁到品类图片表，同名图位仍可按商品独立读取和出库', async t => {
+  const {run} = await sandbox(t);
+  const raw = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADElEQVR4nGP8zwACAAYIAQFazwZIAAAAAElFTkSuQmCC','base64');
+  const first = {...base,imageKey:'position:1',imageCategory:'产品对比',present:true,imageData:raw,caption:'参考图'};
+  const second = {...first,kind:'own',platform:'mercadolibre',url:'',productId:'',projectId:'other-image-only',
+    projectRevision:1,imageCategory:'主图',caption:'确认图',prompt:'突出支架'};
+  const a = await run('setCaseImage',first);
+  const b = await run('setCaseImage',second);
+  assert.notEqual(a.id,b.id);
+  const inspect = code => execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-B','-X','utf8','-c',[
+    'import sys','from openpyxl import load_workbook','w=load_workbook(sys.argv[1]); g=w["图片"]',
+    'products=[w[n] for n in sys.argv[2:]]',...code,'w.close()'
+  ].join('\n'),a.workbookPath,a.sheet,b.sheet]);
+  inspect([
+    'assert [c.value for c in g[1]]==["图片序号","种类","图片","提示词"] and g.max_column==4',
+    'assert list(g.values)[1:]==[(1,"产品对比",None,None),(2,"主图",None,"突出支架")]',
+    'assert len(g._images)==2 and not any(s._images for s in products)',
+    'for sheet,picture,label in zip(products,g._images,["参考图","确认图"+chr(10)+"突出支架"]):',
+    ' row=sheet.max_row+1; sheet.cell(row,1,label); sheet.add_image(picture,"B"+str(row))',
+    'del w["图片"]; w.save(sys.argv[1])'
+  ]);
+  await run('workbookPath',base);
+  inspect([
+    'assert [c.value for c in g[1]]==["图片序号","种类","图片","提示词"]',
+    'assert [(p.anchor._from.col,p.anchor._from.row) for p in g._images]==[(2,1),(2,2)]',
+    'assert not any(s._images for s in products)',
+    'assert all(label not in {row[0] for row in s.values} for s,label in zip(products,["参考图","确认图"+chr(10)+"突出支架"]))'
+  ]);
+  await run('setCaseImage',{...first,present:false});
+  const remaining = (await run('list',base)).cases;
+  assert.deepEqual(remaining.map(item=>item.id),[b.id]);
+  assert.equal((await run('readCaseImage',{...base,caseId:b.id,imageKey:second.imageKey})).data,raw.toString('base64'));
+});
+
+test('分栏归档只写所选原文，同一商品补栏、重复提交及旧库单栏更新', async t => {
+  const {run} = await sandbox(t);
+  const archive = (stage, patch = {}) => run('archiveCompetitor',{...base,...patch,stage});
+  const first = await archive('bullets');
+  const category = {market:base.market,categoryId:base.categoryId};
+  execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-X','utf8','-c',[
+    'import json,sys','from openpyxl import load_workbook',
+    'w=load_workbook(sys.argv[1]); s=w[sys.argv[2]]',
+    'labels=[r[0] for r in s.iter_rows(max_col=2,values_only=True)]',
+    'assert "五点描述" in labels and "标题" not in labels and "详细描述" not in labels',
+    snapshotReader,
+    'c=json.loads(snapshot_text(s)); assert s.max_column==2',
+    'assert c["bullets"]==["Adjustable speed"] and "title" not in c and "description" not in c',
+    'w.close()'
+  ].join('\n'),first.workbookPath,first.sheet]);
+  assert.deepEqual((await run('select',{...category,stage:'title'})).cases,[]);
+  await assert.rejects(archive('description'),/Amazon/);
+  const before = await readFile(first.workbookPath);
+  assert.equal((await archive('bullets',{title:'未入库标题'})).duplicate,true);
+  assert.deepEqual(await readFile(first.workbookPath),before);
+  await Promise.all([archive('title'),archive('bullets',{bullets:['New point']})]);
+  const [item] = (await run('list',category)).cases;
+  assert.deepEqual(item.archivedStages,['title','bullets']);
+  assert.deepEqual([item.title,item.bullets,item.description],[base.title,['New point'],undefined]);
+  const peer = {...base,platform:'mercadolibre',productId:'MLB9988',url:'https://produto.mercadolivre.com.br/MLB-9988'};
+  const legacy = await run('archiveCompetitor',peer);
+  const update = await archive('title',{...peer,title:'Novo título',bullets:['未提交'],description:'未提交'});
+  assert.equal(update.sheet,legacy.sheet);
+  const saved = (await run('list',category)).cases.find(c=>c.id===legacy.id);
+  assert.deepEqual([saved.title,saved.bullets,saved.description],['Novo título',base.bullets,base.description]);
+});
+
+test('同一项目版本的不同栏目可交错提交，原请求重试保持本栏的回执', async t => {
+  const {run} = await sandbox(t);
+  const own = { ...base,kind:'own',platform:'mercadolibre',projectId:'fixture',projectRevision:8,url:'',productId:'' };
+  const submit = (stage,version) => run('archiveOwn',{...own,stage,
+    ownVersion:{id:version,confirmed:true,[stage]:own[stage]}});
+  const first = await submit('bullets','p@8/points');
+  await submit('title','t@8/title');
+  const before = await readFile(first.workbookPath);
+  const replay = await submit('bullets','p@8/points');
+  assert.equal(replay.duplicate,true);
+  assert.deepEqual(await readFile(first.workbookPath),before);
+  assert.equal(replay.case.versionId,'p@8/points');
+  assert.deepEqual(replay.case.bullets,base.bullets);
+  assert.equal(replay.case.title,undefined);
+  assert.equal(replay.case.description,undefined);
+  await assert.rejects(submit('bullets','p@8/other'),/刷新/);
+});
+
+test('竞品栏目出库支持旧快照和重复操作，保留同款本品栏目', async t => {
+  const {run} = await sandbox(t);
+  const input = {...base,platform:'mercadolibre',productId:'MLB341',url:'https://produto.mercadolivre.com.br/MLB-341'};
+  const before = await run('archiveCompetitor',input);
+  const remove = stage => run('removeCompetitorSection',{...input,id:before.id,stage});
+  const first = await remove('title');
+  assert.deepEqual(first.archivedStages,['bullets','description']);
+  assert.equal((await remove('title')).removed,false);
+  const pending = await run('select',{...input,stage:'title'});
+  assert.deepEqual(pending.cases,[]);
+  const own = {...input,kind:'own',stage:'title',title:'本品确认标题',projectId:'owner',projectRevision:4,
+    ownVersion:{id:'approved',confirmed:true,title:'本品确认标题'}};
+  await run('archiveOwn',own);
+  const concurrent = await run('archiveCompetitor',{...input,stage:'title',onlyIfAbsent:true,title:'旧窗口竞品原文'});
+  assert.equal(concurrent.duplicate,true);
+  await assert.rejects(remove('title'),/本品/);
+  await remove('bullets');
+  await remove('description');
+  const {cases:[remaining]} = await run('list',input);
+  assert.equal(remaining.kind,'own');
+  assert.deepEqual(remaining.archivedStages,['title']);
+  assert.equal(remaining.title,'本品确认标题');
+  assert.equal(remaining.bullets,undefined);
+  assert.equal(remaining.description,undefined);
+  await run('archiveCompetitor',{...input,stage:'description',price:200,onlyIfAbsent:true});
+  assert.equal((await run('list',input)).cases[0].price,own.price);
+  await remove('description');
+  assert.equal((await run('list',input)).cases[0].kind,'own');
+});
 
 // 24-bit uncompressed bitmap. A wide and a tall source distinguish the two image anchors.
 function bmp(width, height) {
@@ -139,14 +259,14 @@ test('竞品逐条入库，按精简字段归档，重试只保留一个商品',
     'from openpyxl import load_workbook',
     'import sys',
     'w=load_workbook(sys.argv[1]); s=w.active',
-    'assert s.title=="Portable fan" and s.column_dimensions["C"].hidden',
+    'assert s.title=="Portable fan" and s.max_column==2 and "C" not in s.column_dimensions',
     'cells=[c for row in s.iter_rows(max_col=2) for c in row if c.value is not None]',
     'assert all(c.font.name=="仓耳今楷01-27533 W04" and c.font.sz==12 for c in cells)',
     'assert all(c.alignment.horizontal=="left" and c.alignment.vertical=="center" and c.alignment.wrap_text for c in cells)',
     'assert [s[a].fill.fgColor.rgb[-6:] for a in ["A1","A2","A3"]] == ["153452","C0E6F5","FFFFFF"]',
     'fields={label:value for label,value in s.iter_rows(max_col=2,values_only=True) if label}',
     'assert fields["末级类目"]=="Ventilador portátil / 手持风扇" and fields["标题"]=="Portable fan" and "详细描述" not in fields',
-    'assert list(fields)==["来源站点","适用市场","末级类目","在售链接","实际价格","标题","五点描述","所选规格"]',
+    'assert list(fields)==["来源站点","适用市场","末级类目","在售链接","价格","标题","五点描述","所选规格"]',
     'assert fields["所选规格"]=="Blue"',
     'assert all(c.value not in ["P1","B000000123","MLB123"] for c in cells)',
     'assert [im.anchor._from.row for im in s._images] == sorted(im.anchor._from.row for im in s._images)',
@@ -163,7 +283,7 @@ test('竞品逐条入库，按精简字段归档，重试只保留一个商品',
   assert.equal(saved.duplicate, false); assert.match(saved.workbookPath, /巴西[\\/]Ventilador portátil_手持风扇\.xlsx$/u);
   assert.equal((await run('archiveCompetitor', input)).duplicate, true);
   const zip = await JSZip.loadAsync(await readFile(saved.workbookPath));
-  assert.equal(zip.file(/^xl\/worksheets\/sheet\d+.xml$/u).length, 2);
+  assert.equal(zip.file(/^xl\/worksheets\/sheet\d+.xml$/u).length, 3);
   const media = zip.file(/^xl\/media\/image\d+\.png$/u);
   assert.equal(media.length, 0);
   assert.match(await zip.file('xl/styles.xml').async('string'), /仓耳今楷01-27533 W04/);
@@ -311,13 +431,13 @@ test('独立 Node CLI 通过 stdin 列出指定市场类目',async t => {
   assert.deepEqual(JSON.parse(data),{cases:[],methods:[]});
 });
 
-test('仅经来源核实且币种相同的折后价参与默认选择，缺项和划线价可逐案手选',async t=>{
+test('仅经来源核实且币种相同的价格参与默认选择，缺项和划线价可逐案手选',async t=>{
   const {run}=await sandbox(t);
   for(const [i,extra] of [{priceType:'original'},{priceSource:''},{priceCurrency:'USD'}].entries()){
     const productId='B00000022'+i;
     const saved=await run('archiveCompetitor',{...base,...extra,productId,url:'https://www.amazon.com/dp/'+productId});
     const entry=(await run('list',base)).cases.find(item => item.id === saved.id);
-    if(i<2){assert.equal(entry.price,null);assert.equal(entry.priceStatus,'折后价待核实');}
+    if(i<2){assert.equal(entry.price,null);assert.equal(entry.priceStatus,'价格待核实');}
   }
   assert.deepEqual((await run('select',{...base,stage:'bullets',price:89})).cases,[]);
   const all=(await run('list',base)).cases;
@@ -367,7 +487,7 @@ test('本品新版只更新该商品页，迟到的旧请求不能回滚，逐�
   // A late review of an older archive must stay below the newer version.
   await upsert({...method,id:'review-3',version:'v3'});
   await upsert(method);
-  await upsert({...method,suggestions:['保留先主体后场景']});
+  await upsert({...method,suggestions:['先写主体','场景明确时放在规格之后']});
   await upsert({...method,id:'review-3',version:'v3'});
   await upsert({...method,id:'review-4',version:'v3',stage:'bullets'});
   assert.equal((await run('methodList',{...base,stage:'title'})).methods.length,2);
@@ -376,22 +496,30 @@ test('本品新版只更新该商品页，迟到的旧请求不能回滚，逐�
   assert.equal(inventory.cases[0].versionId,'v3');
   assert.equal(inventory.cases[0].validation,undefined);
   assert.equal(inventory.methods.length,3);
-  assert.deepEqual(inventory.methods.find(row=>row.id==='review-1').suggestions,['保留先主体后场景']);
+  assert.deepEqual(inventory.methods.find(row=>row.id==='review-1').suggestions,['先写主体','场景明确时放在规格之后']);
   assert.deepEqual((await run('methodList',{...base,market:'mx'})).methods,[]);
   assert.deepEqual((await run('methodList',{...base,categoryId:'MLB999'})).methods,[]);
   execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-X','utf8','-c',[
     'from openpyxl import load_workbook','import sys',
-    'w=load_workbook(sys.argv[1]); assert w.sheetnames==[sys.argv[2],"迭代方法论"]',
+    'w=load_workbook(sys.argv[1]); assert [sheet.title for sheet in w if sheet.sheet_state=="visible"]==[sys.argv[2],"迭代方法论","图片"]',
     's=w.active; labels=[row[0] for row in s.iter_rows(max_col=1,values_only=True)]',
     'assert labels==["适用市场","末级类目","价格","标题","五点描述","详细描述","在售链接"]',
     'assert s["B1"].value=="巴西" and s["B2"].value=="Ventilador portátil / 手持风扇" and s["B3"].value=="90 BRL" and s["B4"].value=="最终标题 v3" and s["B7"].hyperlink.target.endswith("MLB-12345678-fan")',
     'assert s["B5"].value=="要点 v3" and s["B6"].value=="详细描述 v3"',
-    'm=w["迭代方法论"]; assert [c.value for c in m[1][:6]]==["项目","版本","商品","栏目","优化原因与改动","可复用做法与适用条件"] and m.column_dimensions["G"].hidden',
-    'assert [(r[1],r[3],r[5]) for r in list(m.values)[1:]]==[("V2（最新版）","标题","按场景排序"),("V1","标题","保留先主体后场景"),("V1（最新版）","五点描述","按场景排序")]',
+    'm=w["迭代方法论"]; assert [c.value for c in m[1][:5]]==["项目","版本","栏目","优化原因与改动","可复用做法与适用条件"] and m.max_column==5 and "F" not in m.column_dimensions',
+    'assert [(r[1],r[2],r[4]) for r in list(m.values)[1:]]==[("V2（最新版）","标题","• 按场景排序"),("V1","标题","• 先写主体\\n• 场景明确时放在规格之后"),("V1（最新版）","五点描述","• 按场景排序")]',
+    'assert m["E3"].alignment.wrap_text',
+    'assert all(c.fill.fgColor.rgb[-6:]==("C0E6F5" if "最新版" in row[1].value else "FFFFFF") for row in list(m.rows)[1:] for c in row[:5])',
     'assert m.sheet_state=="visible"; w.close()'
   ].join('\n'), updated.workbookPath, updated.sheet]);
+  await upsert({...method,id:'review-2',version:'v2'});
+  execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-X','utf8','-c',[
+    'import sys','from openpyxl import load_workbook','w=load_workbook(sys.argv[1]); m=w["迭代方法论"]',
+    'for row,expected in zip(list(m.rows)[1:],["C0E6F5","FFFFFF","FFFFFF","C0E6F5"],strict=True):',
+    ' assert all(c.fill.fgColor.rgb[-6:]==expected for c in row[:5])','w.close()'
+  ].join('\n'),updated.workbookPath]);
   await run('remove',{...base,id:updated.id});
-  assert.equal((await run('list',base)).methods.length,3);
+  assert.equal((await run('list',base)).methods.length,4);
 });
 
 test('更新历史本品保留嵌图，旧无价本品仍可在写作时选用', async t => {
@@ -403,7 +531,8 @@ test('更新历史本品保留嵌图，旧无价本品仍可在写作时选用',
   await writeFile(image,bmp(160,80));
   execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-X','utf8','-c',[
     'import sys,json','from openpyxl import load_workbook','from openpyxl.drawing.image import Image',
-    'w=load_workbook(sys.argv[1]);s=w.active;c=json.loads(s["C1"].value)',
+    snapshotReader,
+    'w=load_workbook(sys.argv[1]);s=w.active;c=json.loads(snapshot_text(s));del s.defined_names["_CaseSnapshot"]',
     'c.update(images=[{"role":"gallery","source":"original.bmp"}],price=None,priceStatus="折后价待核实");s["C1"]=json.dumps(c,ensure_ascii=False)',
     's.add_image(Image(sys.argv[2]),"B7");w.save(sys.argv[1]);w.close()'
   ].join('\n'),first.workbookPath,image]);
@@ -413,6 +542,10 @@ test('更新历史本品保留嵌图，旧无价本品仍可在写作时选用',
   assert.deepEqual(updated.case.images,[{role:'gallery',source:'original.bmp'}]);
   const zip=await JSZip.loadAsync(await readFile(updated.workbookPath));
   assert.equal(zip.file(/^xl\/media\/image/).length,1);
+  const library = (await run('list',base)).cases.find(c=>c.id===updated.id);
+  const legacy = library.archivedImages.find(img=>img.key==='legacy-photo:1');
+  const loaded = await run('readCaseImage',{...base,caseId:library.id,imageKey:legacy.key});
+  assert.equal(loaded.sha256,legacy.sha256);
 });
 
 test('旧品类子目录迁到国家目录，原工作簿字节一致', async t => {
@@ -433,65 +566,29 @@ test('旧品类子目录迁到国家目录，原工作簿字节一致', async t 
   assert.equal((await run('list',base)).cases[0].id,saved.id);
 });
 
-test('旧规则原位删除决定列，保留可见修改、机器数据及其他工作表，重复迁移不写文件', async t => {
+test('迁移移除旧规则和隐藏底稿，逐页保存商品与复盘记录', async t => {
   const {run,options} = await sandbox(t);
-  const first = await run('archiveCompetitor',base);
-  const second = await run('archiveCompetitor',{...base,productId:'B000000124',url:'https://www.amazon.com/dp/B000000124'});
-  const support = [first,second].map(({id}) => ({caseId:id,quote:base.title}));
-  const rule = {stage:'title',text:'标题先写主体',scope:'手持风扇',support,counterexamples:[]};
-  const rules = ['pending','approved','disabled','rejected'].map(status => ({...rule,id:status,status,text:rule.text+status}));
-  rules.push({...rule,id:'过期',status:'approved',counterexamples:[{caseId:first.id,quote:'旧标题已删除'}]});
-  const records = {rules,fingerprint:'source-v3',metadata:'长'.repeat(14000)};
-  const python = process.env.WORKBENCH_PYTHON || 'python';
-  const inspect = (script,input) => execFileSync(python,['-X','utf8','-c',script.join('\n'),first.workbookPath],
-    {input,encoding:'utf8'});
-  inspect([
-    'import sys,json','from openpyxl import load_workbook','from openpyxl.styles import Font',
-    'w=load_workbook(sys.argv[1]); s=w.create_sheet("写作规则"); raw=sys.stdin.read()',
-    's.append(["适用环节","写法","适用范围","支持案例及原文","反例及原文","人工决定"])',
-    'for rule in json.loads(raw)["rules"]: s.append(["标题",rule["text"],rule["scope"],"证据","","历史决定"])',
-    's["C2"]="用户补充的适用范围"; s["C2"].font=Font(bold=True,italic=True); s.auto_filter.ref=s.dimensions',
-    's.column_dimensions["G"].hidden=True; s.column_dimensions["G"].width=18',
-    'for i in range(0,len(raw),12000): s.cell(i//12000+1,7,raw[i:i+12000])',
+  const saved = await run('archiveCompetitor',base);
+  const before = await run('list',base);
+  const python=process.env.WORKBENCH_PYTHON || 'python';
+  execFileSync(python,['-B','-X','utf8','-c',[
+    'from openpyxl import load_workbook','from openpyxl.workbook.defined_name import DefinedName',snapshotReader,
+    'w=load_workbook(sys.argv[1]); del w["图片"]; pages=list(w); store=w.create_sheet("_CaseRecords"); store.sheet_state="veryHidden"',
+    'store.append(["Workbench/category-records/v1"]); w.create_sheet("写作规则")',
+    'for i,s in enumerate(pages,2):',
+    ' raw=snapshot_text(s); store.cell(i,1,raw); s.defined_names.clear()',
+    ' s.defined_names.add(DefinedName("_CaseSnapshot",attr_text=f"_CaseRecords!$A${i}:$A${i}"))',
     'w.save(sys.argv[1]); w.close()'
-  ],JSON.stringify(records));
-
-  async function checkSelection() {
-    const listed = await run('ruleList',base);
-    assert.equal(listed.fingerprint,records.fingerprint);
-    assert.deepEqual(listed.rules.map(r=>r.available),[true,true,false,false,false]);
-    assert.deepEqual((await run('select',{...base,stage:'title'})).rules.map(r=>r.id),['pending','approved']);
-  }
-  function migrate() {
-    const script = fileURLToPath(new URL('../skills/case-library/workbook.py',import.meta.url));
-    return JSON.parse(execFileSync(python,['-X','utf8',script,'migrate'],
-      {input:JSON.stringify({casesDir:options.casesDir}),encoding:'utf8'}));
-  }
-  await checkSelection();
-  const before = await JSZip.loadAsync(await readFile(first.workbookPath));
-  assert.deepEqual(migrate().updatedRuleSheets,[first.workbookPath]);
-  const migrated = await readFile(first.workbookPath);
-  const after = await JSZip.loadAsync(migrated);
-  for (const filename of ['sheet1.xml','sheet2.xml','sheet3.xml']) {
-    const entry = 'xl/worksheets/'+filename;
-    assert.deepEqual(await after.file(entry).async('nodebuffer'),await before.file(entry).async('nodebuffer'));
-  }
-  const raw = inspect([
-    'import sys','from openpyxl import load_workbook',
-    'w=load_workbook(sys.argv[1]); s=w["写作规则"]',
-    'assert s.max_column==6 and s.column_dimensions["F"].hidden and s.column_dimensions["F"].width==18',
-    'assert [c.value for c in s[1][:5]]==["适用环节","写法","适用范围","支持案例及原文","反例及原文"]',
-    'assert s["C2"].value=="用户补充的适用范围" and s["C2"].font.bold and s["C2"].font.italic',
-    'assert s.auto_filter.ref=="A1:E6"',
-    'print("".join(c.value for c in s["F"] if c.value)); w.close()'
-  ]);
-  assert.equal(raw.trim(),JSON.stringify(records));
-  await checkSelection();
-  assert.deepEqual(migrate().updatedRuleSheets,[]);
-  assert.deepEqual(await readFile(first.workbookPath),migrated);
+  ].join('\n'),saved.workbookPath]);
+  const script=fileURLToPath(new URL('../skills/case-library/workbook.py',import.meta.url));
+  const migrate=()=>JSON.parse(execFileSync(python,['-B','-X','utf8',script,'migrate'],{input:JSON.stringify({casesDir:options.casesDir})}));
+  assert.deepEqual(migrate().updatedWorkbooks,[saved.workbookPath]);
+  assert.deepEqual(await run('list',base),before);
+  assert.deepEqual(migrate().updatedWorkbooks,[]);
+  execFileSync(python,['-c','import sys;from openpyxl import load_workbook;w=load_workbook(sys.argv[1]);assert w.sheetnames==[sys.argv[2],"迭代方法论","图片"] and list(w["图片"].values)==[("图片序号","种类","图片","提示词")]',saved.workbookPath,saved.sheet]);
 });
 
-test('旧平铺案例与写作规则迁入同一品类簿，保留原文、规则决定及来源指纹', async t => {
+test('旧平铺案例迁入品类簿，保留商品原文并清理旧规则文件', async t => {
   const {run, options} = await sandbox(t);
   const saved = await run('archiveCompetitor',base);
   const before = (await run('list',base)).cases;
@@ -501,19 +598,54 @@ test('旧平铺案例与写作规则迁入同一品类簿，保留原文、规�
     support:[],counterexamples:[],status:'disabled'}]};
   execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-X','utf8','-c',[
     'from openpyxl import Workbook,load_workbook','import sys','from pathlib import Path',
-    'new,old,rules,data=sys.argv[1:]; w=load_workbook(new); del w["迭代方法论"]; w.properties.identifier=None',
+    'new,old,rules,data=sys.argv[1:]; w=load_workbook(new); del w["迭代方法论"]; del w["图片"]; w.properties.identifier=None',
+    snapshotReader,
+    's=w.active; s["C1"]=snapshot_text(s); del s.defined_names["_CaseSnapshot"]',
     'w.save(old); w.close(); Path(new).unlink()',
     'w=Workbook(); w.active.title="写作规则"; hidden=w.create_sheet("记录"); hidden.sheet_state="veryHidden"; hidden["A1"]=data',
     'Path(rules).parent.mkdir(); w.save(rules); w.close()'
   ].join('\n'),saved.workbookPath,legacy,rules,JSON.stringify(records)]);
   assert.deepEqual((await run('list',base)).cases,before);
-  const now = await run('ruleList',base);
-  assert.equal(now.fingerprint,records.fingerprint);
-  assert.deepEqual(now.rules,[{...records.rules[0],available:false}]);
   assert.equal((await run('workbookPath',base)).workbookPath,saved.workbookPath);
   await assert.rejects(access(legacy));
   await assert.rejects(access(rules));
   const zip = await JSZip.loadAsync(await readFile(saved.workbookPath));
   const xml = await zip.file('xl/workbook.xml').async('string');
-  assert.match(xml,/迭代方法论/u); assert.match(xml,/写作规则/u);
+  assert.match(xml,/迭代方法论/u); assert.doesNotMatch(xml,/写作规则/u);
+});
+
+test('旧商品和方法论移出快照并删除折叠列，手改及改名后仍能回读', async t => {
+  const {run,options} = await sandbox(t);
+  const saved = await run('archiveCompetitor',base);
+  const inventory = await run('list',base);
+  const python = process.env.WORKBENCH_PYTHON || 'python';
+  const inspect = lines => execFileSync(python,['-X','utf8','-c',[
+    'import sys','from openpyxl import load_workbook','w=load_workbook(sys.argv[1])',snapshotReader,...lines
+  ].join('\n'),saved.workbookPath]);
+  inspect([
+    's=w.active; m=w["迭代方法论"]',
+    'for sheet,col in [(s,3),(m,6)]:',
+    ' raw=snapshot_text(sheet)',
+    ' for i in range(0,len(raw),12000): sheet.cell(1+i//12000,col,raw[i:i+12000])',
+    ' del sheet.defined_names["_CaseSnapshot"]',
+    's["D2"]="旧折叠值"; s["E2"]="旧折叠值"; s["F2"]="我的备注"',
+    's.column_dimensions.group("C","E",hidden=True); s.column_dimensions["C"].collapsed=True',
+    's.column_dimensions["F"].width=22; m.column_dimensions["F"].hidden=True',
+    's["B2"]="手改市场"; w.save(sys.argv[1]); w.close()'
+  ]);
+  const script = fileURLToPath(new URL('../skills/case-library/workbook.py',import.meta.url));
+  const migrate = () => JSON.parse(execFileSync(python,['-X','utf8','-B',script,'migrate'],
+    {input:JSON.stringify({casesDir:options.casesDir}),encoding:'utf8'}));
+  assert.deepEqual(migrate().updatedWorkbooks,[saved.workbookPath]);
+  const migrated = await readFile(saved.workbookPath);
+  assert.deepEqual(migrate().updatedWorkbooks,[]);
+  assert.deepEqual(await readFile(saved.workbookPath),migrated);
+  inspect([
+    's=w.active; assert s.max_column==3 and s["C2"].value=="我的备注" and s.column_dimensions["C"].width==22',
+    'assert s["B2"].value=="手改市场" and w["迭代方法论"].max_column==5',
+    'assert not any(d.hidden or d.collapsed or d.outlineLevel for sheet in w for d in sheet.column_dimensions.values())',
+    's.title="用户自订页名"; w.save(sys.argv[1]); w.close()'
+  ]);
+  assert.deepEqual(await run('list',base),inventory);
+  assert.equal((await run('archiveCompetitor',base)).sheet,'用户自订页名');
 });

@@ -12,6 +12,66 @@ import { runWorkbenchCLI } from '../lib/workbench-cli.js';
 import { execute } from '../skills/workflow/run.js';
 import { exampleDescription, exampleMapping, exampleTerm, exampleTitle } from './fixtures/listing-material.js';
 
+test('历史卖点打开即按已勾选和未勾选分组，切换后保留原组内顺序和证据', {
+  skip: process.env.WORKBENCH_EGO_TEST !== '1'
+}, async t => {
+  const server=createWorkbenchApp().listen(0,'127.0.0.1');
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  await new Promise(resolve=>server.once('listening',resolve));
+  const browser=await launchEgoTestBrowser();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  const id='saved-candidates';
+  const facts=['本品采用电池供电','本品的后盖可拆卸','本品随附三脚架'].map((value,i)=>({id:'f'+i,value}));
+  const candidates=facts.map((f,i)=>({id:'s'+i,batch:1,rank:i+1,point:f.value,status:'可写',factIds:[f.id],userSelected:i>0,active:i>0}));
+  const good = candidates[2];
+  Object.assign(good,{verifiedDigest:'stored',proof:facts[2].value,benefit:'支架可用于固定设备'});
+  good.baseline={point:good.point,benefit:good.benefit};
+  candidates.push({...good,id:'bad',benefit:'避免因型号名误解颜色而买错'});
+  const book={id,revision:1,project:{market:'BR',batch:1,flow:'selling'},sheets:{本品资料:facts,卖点提取:candidates},
+    stages:{keywords:{status:'confirmed'},title:{status:'confirmed'},selling:{status:'draft'}}};
+  await page.route('**/api/v2/projects',route=>route.fulfill({json:[{id}]}));
+  await page.route('**/api/v2/projects/'+id,route=>route.fulfill({json:book}));
+  await page.goto('http://127.0.0.1:'+server.address().port+'/#project/'+id);
+  const chosen=page.getByRole('list',{name:'已勾选卖点'}),pending=page.getByRole('list',{name:'未勾选卖点'});
+  await chosen.waitFor();
+  assert.deepEqual(await chosen.locator('button').allTextContents(),['后盖可拆卸','随附三脚架']);
+  assert.deepEqual(await pending.locator('button').allTextContents(),['采用电池供电']);
+  assert.match(await pending.locator('button').getAttribute('title'),/本品证据：本品采用电池供电/u);
+  await pending.locator('button').click();
+  assert.deepEqual(await chosen.locator('button').allTextContents(),['采用电池供电','后盖可拆卸','随附三脚架']);
+  await chosen.getByRole('button',{name:'后盖可拆卸'}).click();
+  await page.reload();
+  await pending.waitFor();
+  assert.deepEqual(await pending.locator('button').allTextContents(),['后盖可拆卸']);
+});
+
+test('第二步保留供应商资料面板，社媒原帖只在 Excel 展示', {
+  skip: process.env.WORKBENCH_EGO_TEST !== '1'
+}, async t => {
+  const server = createWorkbenchApp().listen(0,'127.0.0.1');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.once('listening',resolve));
+  const browser = await launchEgoTestBrowser();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const id = 'scene-preview';
+  const research = {batch:2, scenes:[{platform:'Reddit', audience:'装修工', scene:'安装吊柜时需要找平。',
+    url:'https://www.reddit.com/r/tools/comments/example', quote:'I use it for cabinets.', sourceMarket:'未核实'}],
+    coverage:[{platform:'Reddit', status:'已取得', checkedPosts:3, verifiedScenes:1,
+      searchUrl:'https://www.reddit.com/search/?q=laser'}, {platform:'X', status:'未取得', checkedPosts:0,
+      verifiedScenes:0, reason:'搜索页要求登录。', searchUrl:'https://x.com/search?q=laser'}]};
+  const snapshot = {id, project:{market:'BR', batch:2, flow:'awaitingSupplement', socialSceneResearch:research},
+    sheets:{}, stages:{}};
+  await page.route('**/api/v2/projects',route=>route.fulfill({json:[{id}]}));
+  await page.route('**/api/v2/projects/'+id,route=>route.fulfill({json:snapshot}));
+  await page.route('**/api/v2/projects/'+id+'/competitors',route=>route.fulfill({json:{entries:[]}}));
+  await page.goto('http://127.0.0.1:'+server.address().port+'/#project/'+id);
+  await page.getByRole('heading',{name:'补充本品资料（可选）'}).waitFor();
+  assert.equal(await page.getByRole('heading',{name:'社媒场景',exact:true}).count(),0);
+  assert.equal(await page.getByRole('link',{name:'查看原帖'}).count(),0);
+});
+
 test('新建页先显示两级类目，末级可直接手填并用完整路径区分重名', {
   skip: process.env.WORKBENCH_EGO_TEST !== '1'
 }, async t => {
@@ -159,7 +219,7 @@ test(
       ['轻量机身', '长时间手持更轻松', 'Corpo leve para segurar com conforto ao secar os fios.'],
       ['加长电源线', '插座较远也能灵活使用', 'Cabo longo para movimentar o secador com liberdade.']
     ];
-    const materialFrom = prompt => JSON.parse(prompt.split('\n').findLast(line => line.startsWith('{"product":')));
+    const materialFrom = prompt => JSON.parse(prompt.split('\n').findLast(line => line.startsWith('{') && line.includes('"product":')));
     let titleCalls = 0;
     let pointsCalls = 0;
     let descCalls = 0;
@@ -170,25 +230,39 @@ test(
     const firstPoints = Promise.withResolvers();
     const firstDescription = Promise.withResolvers();
     const services = {
+      collectSocialScenes:async()=>({scenes:[],coverage:[]}),
       collect: async ({ source }) => ({
         rows: source === 'mercado'
-          ? { 官网竞品: [{ id: 'br1', 商品ID: 'MLB5550001', 平台: '美客多', 标题: 'Secador de cabelo', 详细描述: 'Descrição do concorrente para uso diário.' }] }
+          ? { 官网竞品: [{ id: 'br1', 商品ID: 'MLB5550001', 平台: '美客多', 标题: 'Secador de cabelo Mondial', 详细描述: 'Descrição do concorrente para uso diário.' }] }
           : {},
         done: true
       }),
       ask: async (prompt) => {
+        if (prompt.includes('识别商品标题中实际出现的商业品牌')) {
+          const {titles}=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"category":')));
+          return {identified:titles.map(({index,title})=>({index,terms:title.includes('Mondial')?['Mondial']:[]}))};
+        }
+        if (prompt.includes('所有候选关键词的语义同义关系')) return {groups:[]};
+        if (prompt.includes('# 补充本品资料'))
+          return {questions:[{field:'电压',supplierQuestion:'这款吹风机的额定电压是多少伏？',decisionImpact:'决定能否连接家用插座',comparisonKeys:['C1']}]};
+        if (prompt.includes('将供应商回复匹配到本品的问题')) {
+          const {document} = JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"product":')));
+          return {matches:[{number:1,quote:document,answer:document.split('：')[1]}]};
+        }
         if (prompt.includes('逐条完整翻译')) return {translations:[{id:1,text:'吹风机'},{id:2,text:'日用吹风机详情'}]};
         if (prompt.includes('提供本地语言'))
           return { query: 'secador de cabelo', englishQuery: 'hair dryer' };
         if (prompt.includes('归纳竞品差异'))
-          return { missing:[{productKey:'P1',dimension:'电压',field:'电压',reason:'确认适用电源'}],
-            analysis:[{productKey:'P1',dimension:'电压',competitorValue:'未披露',impact:'电源兼容性',finding:'现有证据不足'}] };
+          return {needs:[{key:'N1',scene:'日常吹发',need:'家用供电兼容性',sources:[{productKey:'P1',quote:'uso diário'}]}],
+            missing:[{productKey:'P1',sceneKey:'N1',dimension:'电压',field:'电压',supplierQuestion:'这款吹风机的额定电压是多少伏？',decisionImpact:'决定能否连接家用插座'}],
+            analysis:[{productKey:'P1',sceneKey:'N1',dimension:'电压',competitorValue:'未披露',impact:'电源兼容性',finding:'现有证据不足'}] };
         if (prompt.includes('根据用户刚确认的本品资料')) {
           const id=JSON.parse(prompt.slice(prompt.indexOf('[{"id":')).split('\n来源规则')[0])[0].id;
           return {updates:[{id,ownValue:'220 V',impact:'适用 220 V 电源',finding:'竞品电压未披露'}]};
         }
-        if (prompt.includes('依据市场证据拆解'))
-          return { terms: [exampleTerm('secador',{sourceKeys:['K1']})] };
+        if (prompt.includes('从竞品原文中的场景和操作出发'))
+          return { terms: [exampleTerm('secador',{sourceKeys:['K1']}),exampleTerm('de cabelo',{sourceKeys:['K1'],fit:'待核实'}),
+            exampleTerm('Mondial',{sourceKeys:['K1']})] };
         if (prompt.includes('为用户确认的词组补全分层和标题适用依据')) {
           const input = JSON.parse(prompt.split('\n').findLast(line => line.startsWith('{"market"')));
           return {terms:input.terms.map(term => exampleTerm(term))};
@@ -220,16 +294,22 @@ test(
         }
         if (prompt.includes('补全候选卖点缺失字段')) {
           await sellingRepair.promise;
-          return {repairs:[{number:features.length+1,fields:{reason:'缺少独立证据'}}]};
+          return {repairs:[{number:1,fields:{reason:'本品资料已确认此功能'}}]};
         }
+        if (prompt.includes('为用户另加的卖点匹配')) {
+        const input=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"directions":')));
+        const fact=input.facts.find(f=>f.value.includes('集风嘴'));
+        return {matches:input.directions.map(d=>({number:d.number,quotes:fact && d.point.includes('集风嘴')?[{factId:fact.id,quote:'集风嘴'}]:[]}))};
+      }
+        if (prompt.includes('核验候选卖点与本品原文')) return {supported:JSON.parse(prompt.split('\n').find(line=>line.startsWith('[{"number":'))).map(c=>c.number)};
         if (prompt.includes('提取本批卖点候选')) {
           await firstSelling.promise;
           const material = materialFrom(prompt);
-          return {candidates: [...features.map(([feature, benefit]) => {
+          return {candidates: [...features.map(([feature, benefit],index) => {
             const fact = material.facts.find(row => row.value.includes(feature));
             assert.ok(fact, '候选需要表单中的本品事实 ' + feature);
             return {...exampleMapping(feature, feature), themeKey:feature, point:benefit, feature, benefit, priority:2,
-              factIds:[fact.id], factQuotes:[{factId:fact.id,quote:feature}], reason:'本品资料已确认此功能'};
+              factIds:[fact.id], factQuotes:[{factId:fact.id,quote:feature}], reason:index?'本品资料已确认此功能':''};
           }), {
             ...exampleMapping('测试备选',''), themeKey:'测试备选', point:'本品是否带有挂环？', feature:'挂环',
             benefit:'备选方向', factIds:[]
@@ -243,12 +323,12 @@ test(
           return {
             used:selectedUse(material),
             points: material.sellingCandidates.map(row => {
-              const feature = row.matchConfirmedFacts ? features[5] : features.find(([name]) => name === row.feature);
+              const feature = row.manual ? features[5] : features.find(([name]) => name === row.feature);
               return {
                 text: (material.feedback ? 'Ajustado: ' : '') + feature[2],
                 zh: (material.feedback ? '优化后：' : '') + (row.benefit || row.point),
                 type: '卖点', candidateId: row.id,
-                factIds: row.matchConfirmedFacts ? [material.facts.find(fact => fact.value.includes(feature[0])).id] : row.factIds
+                factIds: row.factIds
               };
             })
           };
@@ -343,32 +423,58 @@ test(
     await button('开始调研').click();
     await page.waitForURL('**/#history');
     await page.locator('.history-card a').first().click();
-    await heading('关键词 · 待确认').waitFor();
+    await button('确认补充并提取关键词').waitFor();
+    await page.reload();
+    await heading('关键词 · 先完成补充').waitFor();
+    assert.equal(await page.getByLabel('另外添加关键词').count(),0);
     assert.equal(requests.some(r=>r.action==='supply'),false);
-    const supplement = page.getByRole('textbox',{name:/电压.*确认适用电源/});
-    await supplement.fill('220 V');
-    const source = page.locator('.supplement-question details');
-    assert.equal(await source.locator('summary').innerText(),'参考竞品（1）');
-    assert.doesNotMatch(await supplement.getAttribute('aria-label') || await page.locator('.supplement-question label').innerText(),/Secador de cabelo/);
+    const supplement = page.locator('.supplement-question pre');
+    const uploadReply = async value=>{
+      await page.getByLabel('供应商回复文件').setInputFiles({name:'供应商回复.txt',mimeType:'text/plain',buffer:Buffer.from('额定电压：'+value)});
+      await supplement.filter({hasText:value}).waitFor();
+      await page.getByText('待确认 · 供应商回复.txt',{exact:true}).waitFor();
+    };
+    assert.equal(await page.locator('.supplement-question textarea').count(),0);
+    await button('复制待补问题').click();
+    assert.match(await page.evaluate(()=>window.copiedDescription),/^1\. .*电压/u);
+    await uploadReply('220 V');
     assert.equal(await button('选择案例并生成标题').count(), 0);
-    await button('保存补充资料并更新关键词').click();
-    await page.waitForFunction(()=>document.querySelector('.supplement-question textarea')?.value==='220 V' && !document.querySelector('.supplement-question button')?.disabled && !document.querySelector('.supplement-question textarea').disabled);
+    await button('确认补充并提取关键词').click();
+    await page.getByText('已确认 · 供应商回复.txt',{exact:true}).waitFor();
     const terms = page.getByLabel('另外添加关键词');
-    await terms.waitFor();
+    await terms.waitFor().catch(async error=>{
+      throw new Error('关键词未显示。工作台提示：'+await page.locator('#status').innerText(),{cause:error});
+    });
     const progress = page.locator('details').filter({has:page.locator('summary', {hasText:'采集进度'})}).first();
     assert.equal(await progress.evaluate(node=>node.open),false);
     await progress.locator('summary').first().click();
     await progress.getByText('竞品参数与买家反馈对比 · 已完成',{exact:true}).waitFor();
-    await progress.getByText('关键词提取 · 已完成',{exact:true}).waitFor();
+    await progress.getByText('站内推荐词 · 已完成',{exact:true}).waitFor();
+    assert.equal(await progress.getByText(/^关键词提取/).count(),0);
     assert.equal(await progress.getByText(/^关键词确认/).count(),0);
     assert.doesNotMatch(await progress.innerText(), /查看蓝鲸跳过原因|缺项或无法核实跳过/);
     assert.doesNotMatch(await progress.innerText(),/\d+\s*批/);
     assert.equal(await page.getByText('本品入库',{exact:true}).count(),0);
     const chip = page.locator('.title-keywords button').first();
     assert.equal(await chip.getAttribute('aria-pressed'),'true');
+    const pendingTerm = page.getByRole('button',{name:/^de cabelo，/});
+    assert.doesNotMatch(await pendingTerm.innerText(),/待核实/u);
+    assert.equal(await page.locator('.title-keywords button').filter({hasText:'Mondial'}).count(),0);
+    assert.equal(await pendingTerm.isEnabled(),true);
+    assert.equal(await pendingTerm.getAttribute('aria-pressed'),'false');
+    const keywordOrder = () => page.locator('.title-keywords button').allTextContents();
+    const originalOrder = await keywordOrder();
+    await pendingTerm.click();
+    assert.deepEqual(await keywordOrder(),originalOrder);
     await chip.click();
+    await page.reload();
+    await terms.waitFor();
     assert.equal(await chip.getAttribute('aria-pressed'),'false');
-    await chip.click();
+    assert.equal(await pendingTerm.getAttribute('aria-pressed'),'true');
+    assert.deepEqual(await keywordOrder(),originalOrder);
+    await button('重新分析并勾选可用词').click();
+    await page.getByRole('button',{name:/^secador，/,pressed:true}).waitFor();
+    assert.equal(await pendingTerm.getAttribute('aria-pressed'),'false');
     assert.equal(await terms.inputValue(),'');
     assert.equal(await terms.evaluate(e=>e.spellcheck),false);
     await terms.fill('secador de cabelo');
@@ -474,11 +580,13 @@ test(
         assert.ok(saving >= 0 && saving < preparing && preparing < labels.indexOf(label), labels.join(' → '));
       } finally { gate.resolve(); }
     }
-    await checkControls(['另外添加关键词', '调整标题参考案例', '确认关键词并生成标题']);
+    await checkControls(['另外添加关键词', '调整标题参考案例', '重新分析并勾选可用词', '确认关键词并生成标题']);
     await chooseReference('标题');
     await button('确认关键词并生成标题').click();
     await checkGenerationProgress('关键词', '标题', firstTitle);
-    await page.locator('#status').filter({hasText:/^$/}).waitFor({state:'attached'});
+    await page.locator('#status').filter({hasText:/^$/}).waitFor({state:'attached'}).catch(async cause=>{
+      throw new Error('标题生成后的页面提示：'+await page.locator('#status').innerText(),{cause});
+    });
     assert.match(await page.locator('#steps [aria-current="step"]').innerText(), /产品信息/);
     await button('下一步 →').click();
     await button('下一步 →').click();
@@ -487,18 +595,19 @@ test(
     assert.deepEqual(requests.find(request => request.action === 'confirm').data.selectedIds, [sampleId]);
     await button('← 返回上一步').click();
     await heading('关键词 · 已确认').waitFor();
-    assert.equal(await supplement.inputValue(),'220 V');
-    await supplement.fill('220 V，已核对铭牌');
+    assert.equal(await supplement.innerText(),'220 V');
+    await uploadReply('220 V，已核对铭牌');
     await button('下一步 →').click();
     await button('← 返回上一步').click();
-    assert.equal(await supplement.inputValue(),'220 V，已核对铭牌');
+    assert.equal(await supplement.innerText(),'220 V，已核对铭牌');
     await page.locator('.title-keywords button').filter({hasText:/^secador，/}).click();
     await button('确认关键词并重新生成标题').click();
     await button('优化标题').waitFor();
     assert.equal(titleCalls, 2);
     await button('← 返回上一步').click();
-    assert.equal(await supplement.inputValue(),'220 V，已核对铭牌');
+    assert.equal(await supplement.innerText(),'220 V，已核对铭牌');
     assert.equal(await terms.inputValue(), '');
+    assert.equal(await page.locator('.title-keywords button').filter({hasText:/^secador，/}).getAttribute('aria-pressed'),'false');
     assert.equal(await page.locator('.title-keywords button').filter({hasText:/^secador de cabelo，/}).getAttribute('aria-pressed'),'true');
     const navigationRequests = requests.length;
     await button('下一步 →').click();
@@ -521,29 +630,44 @@ test(
     finally { sellingRepair.resolve(); }
     await heading('候选卖点 · 待确认').waitFor();
     const sellingChips = page.locator('.selling-candidates button');
-    assert.equal(await sellingChips.count(), 8);
-    for (let i = 0; i < 7; i++) assert.equal(await sellingChips.nth(i).getAttribute('aria-pressed'), 'true');
-    const pending = sellingChips.filter({hasText:'本品是否带有挂环？'});
-    assert.equal(await page.getByText(/待核实候选/).count(), 0);
-    assert.equal(await pending.getAttribute('aria-pressed'), 'false');
-    await pending.click();
-    assert.equal(await pending.getAttribute('aria-pressed'), 'true');
-    await pending.click();
-    await sellingChips.nth(5).click();
-    await sellingChips.nth(6).click();
+    assert.equal(await sellingChips.count(),7);
+    for (let i=0;i<7;i++) assert.equal(await sellingChips.nth(i).getAttribute('aria-pressed'),'true');
+    assert.equal(await sellingChips.filter({hasText:'本品是否带有挂环？'}).count(),0);
+    const lightBody = sellingChips.filter({hasText:features[5][1]});
+    const longCable = sellingChips.filter({hasText:features[6][1]});
+    await lightBody.click();
+    await longCable.click();
+    const selectedList = page.getByRole('list',{name:'已勾选卖点'});
+    const pendingList = page.getByRole('list',{name:'未勾选卖点'});
+    assert.equal(await selectedList.locator('button').count(),5);
+    assert.deepEqual(await pendingList.locator('button').allTextContents(),[features[5][1],features[6][1]]);
     const extraSelling = page.getByLabel('另外添加卖点');
     await extraSelling.fill('回车补充后取消');
     await extraSelling.press('Enter');
     const extraChip = sellingChips.filter({hasText:'回车补充后取消'});
     assert.equal(await extraChip.getAttribute('aria-pressed'), 'true');
     await extraChip.click();
+    await extraSelling.fill('整机可以浸水');
+    await button('确认候选卖点并生成五点描述').click();
+    await page.locator('#status').filter({hasText:'「整机可以浸水」'}).waitFor();
+    await heading('候选卖点 · 待确认').waitFor();
+    const unsupported=sellingChips.filter({hasText:'整机可以浸水'});
+    assert.equal(await unsupported.getAttribute('aria-pressed'),'true');
+    assert.equal(await lightBody.getAttribute('aria-pressed'),'false');
+    await unsupported.click();
     await extraSelling.fill('突出集风嘴使用');
     await checkControls(['另外添加卖点', '调整五点描述参考案例', '确认候选卖点并生成五点描述']);
     await chooseReference('五点描述');
     await button('确认候选卖点并生成五点描述').click();
     await checkGenerationProgress('候选卖点', '五点描述', firstPoints);
-    assert.deepEqual(requests.find(request => request.action==='confirm' && request.data.stage==='selling').data.additionalPoints,['突出集风嘴使用']);
+    assert.deepEqual(requests.findLast(request => request.action==='confirm' && request.data.stage==='selling').data.additionalPoints,['突出集风嘴使用']);
     await heading('五点描述 · 待确认').waitFor();
+    await button('← 返回上一步').click();
+    await heading('候选卖点 · 已确认').waitFor();
+    assert.equal(await lightBody.getAttribute('aria-pressed'),'false');
+    assert.equal(await selectedList.locator('button').count(),6);
+    assert.deepEqual(await pendingList.locator('button').allTextContents(),[features[5][1],features[6][1]]);
+    await button('下一步 →').click();
     const pointRows = page.locator('.description-points > li');
     assert.equal(await pointRows.count(), 6);
     const first = pointRows.first();
@@ -578,7 +702,7 @@ test(
     const cited = written.sheets.案例引用.filter(row=>row.caseId===sampleId && row.pointId);
     assert.deepEqual([...new Set(cited.map(row=>row.stage))].sort(),['description','points','title']);
     for (const stage of ['selling','points'])
-      assert.deepEqual(requests.find(r=>r.action==='confirm' && r.data.stage===stage).data.selectedIds,[sampleId]);
+      assert.deepEqual(requests.findLast(r=>r.action==='confirm' && r.data.stage===stage).data.selectedIds,[sampleId]);
     assert.equal(await button('选择案例并生成详细描述').count(), 0);
     await checkControls(['继续优化', '调整详细描述参考案例', '优化详细描述', '确认详细描述'],true);
     await page.getByLabel('继续优化').first().fill('补充日常护理开头');
@@ -613,14 +737,15 @@ test(
     }
     for (let i=0; i<4; i++) await button('下一步 →').click();
     await heading('本品入库').waitFor();
-    assert.equal(await page.locator('section').filter({has:heading('本品入库')}).locator('dd').nth(2).innerText(),exampleTitle.text);
-    const listing = page.locator('section').filter({has:heading('本品入库')}).locator('dd');
+    const listing = name => page.locator('section').filter({has:heading('本品入库')}).locator('dd')
+      .filter({has:button(name+'入库')});
+    assert.equal(await listing('标题').locator('p').innerText(),exampleTitle.text);
     async function importCopy(sheet, text, zh) {
       execFileSync(process.env.WORKBENCH_PYTHON || 'python', ['-X','utf8','-c', `import sys
 from openpyxl import load_workbook
 w = load_workbook(sys.argv[1])
-r = next(r for r in w['生成链接内容'] if r[2].value == sys.argv[2] and '最新版' in r[1].value)
-r[3].value, r[4].value = sys.argv[3:5]
+r = next(r for r in w['生成链接内容'] if r[0].value == {'标题':'商品标题区','五点':'五点描述区','详细描述':'商品详情区'}[sys.argv[2]] and '最新版' in r[1].value)
+r[2].value, r[3].value = sys.argv[3:5]
 w.save(sys.argv[1])`, file, sheet, text, zh]);
       await button('读入 Excel 修改').click();
     }
@@ -635,7 +760,7 @@ w.save(sys.argv[1])`, file, sheet, text, zh]);
     assert.deepEqual(imported.sheets.卖点提取,afterTitleEdit.sheets.卖点提取);
     for (let i=0; i<4; i++) await button('下一步 →').click();
     await heading('本品入库').waitFor();
-    assert.equal(await listing.nth(2).innerText(),excelTitle);
+    assert.equal(await listing('标题').locator('p').innerText(),excelTitle);
 
     const points = imported.sheets.五点.find(row=>row.id==='current');
     const excelPoints = points.text.replace('Ajustado: ', '');
@@ -648,15 +773,15 @@ w.save(sys.argv[1])`, file, sheet, text, zh]);
     assert.equal(descriptionInput.text,excelPoints);
     await button('确认详细描述').click();
     await heading('本品入库').waitFor();
-    assert.deepEqual(await listing.nth(3).locator('li').allTextContents(),excelPoints.split('\n'));
-    assert.equal(await listing.nth(4).textContent(),exampleDescription.text);
+    assert.deepEqual(await listing('五点描述').locator('li').allTextContents(),excelPoints.split('\n'));
+    assert.equal(await listing('详细描述').locator('p').textContent(),exampleDescription.text);
 
     const excelDescription = 'Antes de começar, leia as instruções. ' + exampleDescription.text;
     await importCopy('详细描述', excelDescription, '开始前请阅读说明。' + exampleDescription.zh);
     await heading('详细描述 · 待复核').waitFor();
     await button('确认详细描述').click();
     await heading('本品入库').waitFor();
-    assert.equal(await listing.nth(4).textContent(),excelDescription);
+    assert.equal(await listing('详细描述').locator('p').textContent(),excelDescription);
     assert.equal(descCalls,3);
     await button('← 返回上一步').click();
     for (let i = 0; i < 4; i++) await button('← 返回上一步').click();

@@ -24,6 +24,26 @@ _WRAPPED = Alignment(horizontal="left", vertical="center", wrap_text=True)
 _MAX_LINES = 5
 
 
+def version_fill_changes(ws, visible_columns):
+    """Version is column B in both tables. Continuation rows belong to the preceding version."""
+    fill = None
+    for cells in ws.iter_rows(min_row=2, max_col=visible_columns):
+        if not any(cell.value is not None for cell in cells):
+            fill = None
+            continue
+        if cells[1].value:
+            fill = _BAND_FILL if str(cells[1].value).endswith("（最新版）") else _WHITE_FILL
+        if fill is not None:
+            for cell in cells:
+                if cell.fill != fill:
+                    yield cell, fill
+
+
+def style_version_rows(ws, visible_columns):
+    for cell, fill in version_fill_changes(ws, visible_columns):
+        cell.fill = fill
+
+
 def text_width(text):
     """Estimate width in Excel column units at the template's 12-point font."""
     width = 0

@@ -1,4 +1,4 @@
-import { navigate } from '../../lib/browser.js';
+import { navigate, waitForSearchResult } from '../../lib/browser.js';
 import { currentOffer, inPriceBand } from '../../lib/workbench-prices.js';
 import { oneLine, terms } from '../../lib/utils.js';
 
@@ -72,14 +72,27 @@ export function sameCategory(term, query, typed) {
   return true;
 }
 
+const searchSelector = 'input[name="as_word"], input.nav-search-input';
+
+async function inputSearch(page, text, submit = false) {
+  if (page.inputSearch) return page.inputSearch(searchSelector, text, {submit});
+  const field = page.locator(searchSelector).first();
+  if (submit) {
+    await field.fill(text);
+    await field.press('Enter');
+  } else {
+    await field.fill('');
+    await field.press('Escape');
+    await field.pressSequentially(text, {delay:65});
+  }
+}
+
 export async function collectSuggestions(page, project, query) {
   await navigate(page, sites[project.market].home);
-  const search = page.locator('input[name="as_word"], input.nav-search-input').first();
+  const search = page.locator(searchSelector).first();
   const attempts = [];
   for (const typed of suggestionQueries(query)) {
-    await search.fill('');
-    await search.press('Escape');
-    await search.pressSequentially(typed, { delay: 65 });
+    await inputSearch(page, typed);
     const owner = await search.getAttribute('aria-controls') || await search.getAttribute('aria-owns');
     const list = owner && /^[\w-]+$/.test(owner) ? page.locator('#' + owner) : page;
     const options = list.locator('[role="option"]:visible, li:visible, .sb-suggestion:visible, .sb-suggestions__item:visible');
@@ -114,32 +127,42 @@ async function openLeafRanking(page, project, query) {
   const categoryWords = value=>fold(value).split(/\s+/u)
     .filter(word=>word!=='a' && !stopWords.has(word)).map(word=>stem(word.replace(/eis$/u,'el'))).join(' ');
   await navigate(page,home);
-  const input = page.locator('input[name="as_word"], input.nav-search-input').first();
-  await input.fill(query);
-  await input.press('Enter');
+  await inputSearch(page, query, true);
   const results = page.locator(cardSelector).locator(productLinks);
-  await results.first().waitFor({state:'attached'});
+  await waitForSearchResult(page, results.first());
   const urls = await results.evaluateAll(links=>[...new Set(links.map(link=>link.href))]);
-  let leaf, leafName;
+  let leaf;
+  const wantedName = categoryWords(project.localName || query);
   for (const url of urls) {
     if (!marketplaceUrl(url,domain)) continue;
     try { await navigate(page,url); }
     catch (error) { if (/HTTP (404|410)\b/u.test(error.message)) continue; throw error; }
-    const crumb = page.locator('.andes-breadcrumb a[href], .ui-pdp-breadcrumb a[href], .ui-search-breadcrumb a[href], nav[aria-label*="breadcrumb" i] a[href]').last();
-    const entry = await crumb.evaluate(node=>({name:node.textContent.trim(),href:node.href}),undefined,{timeout:3500}).catch(error=>{
-      if (error.name==='TimeoutError') return null;
+    const crumbs = page.locator('.andes-breadcrumb a[href], .ui-pdp-breadcrumb a[href], .ui-search-breadcrumb a[href], nav[aria-label*="breadcrumb" i] a[href]');
+    try { await crumbs.first().waitFor({state:'attached',timeout:3500}); }
+    catch (error) {
+      if (error.name==='TimeoutError') continue;
       throw error;
+    }
+    const entries = (await crumbs.evaluateAll(nodes=>nodes.map(node=>({name:node.textContent.trim(),href:node.href}))))
+      .filter(entry=>entry.name && marketplaceUrl(entry.href,domain)).reverse();
+    // Some buyer pages append a free-text search link after the official category.
+    leaf = entries.find(entry=>{
+      const code = new URL(entry.href).pathname.match(/\bML[BM]\d+\b/i)?.[0];
+      return code && project.categoryId ? code.toUpperCase()===project.categoryId : categoryWords(entry.name)===wantedName;
     });
-    if (!entry?.name || !marketplaceUrl(entry.href,domain)) continue;
-    const code = new URL(entry.href).pathname.match(/\bML[BM]\d+\b/i)?.[0];
-    if (code && project.categoryId ? code.toUpperCase()!==project.categoryId :
-        project.localName && categoryWords(entry.name)!==categoryWords(project.localName)) continue;
-    leaf=crumb;
-    leafName=entry.name;
-    break;
+    if (!leaf && !project.localName) {
+      const compatible = entries.filter(entry=>{
+        const code=new URL(entry.href).pathname.match(/\bML[BM]\d+\b/i)?.[0];
+        return !project.categoryId || !code || code.toUpperCase()===project.categoryId;
+      });
+      leaf=compatible.find(entry=>new URL(entry.href).pathname.endsWith('/')) || compatible[0];
+    }
+    if (leaf) break;
   }
   if (!leaf) throw new Error('搜索首页商品未找到与项目匹配的末级品类面包屑。');
-  await followMarketLink(page,leaf,domain,'末级品类');
+  const leafName = leaf.name;
+  await navigate(page,leaf.href);
+  if (!marketplaceUrl(page.url(),domain)) throw new Error('末级品类跳转到了其他站点。');
   await followMarketLink(page,page.locator(cardTypes).locator(productLinks).first(),domain,'末级品类第一件商品');
 
   const badges = page.locator('a[href]').filter({hasText:/(?:^|\s)(?:n[º°o]\.?\s*)?\d+\s*[º°ª.]?\s+(?:em|en)\s+/iu});

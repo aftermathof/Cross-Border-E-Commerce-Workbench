@@ -1,7 +1,13 @@
 import { evidenceLocale, listingNumberGuide, sourceNumber, validateListingNumbers } from '../../../lib/listing-numbers.js';
-import { keywordRepresentatives } from '../../../public/js/keyword-number.js';
+import { factExcerpts, packBySize } from '../../competitor-analysis/scripts/evidence-packets.js';
+import { reviewPassages } from '../../review-analysis/scripts/passages.js';
+import { keywordRepresentatives, reviewedKeyword } from '../../../public/js/keyword-number.js';
+import { isMarketingModifier, normalizeMarketingKeyword } from '../../../public/js/keyword-marketing.js';
+import { identifierTerms, keywordHasIdentifier } from '../../../public/js/listing-identifiers.js';
+import { keywordSynonymGroups, applySynonymGroups } from './synonyms.js';
 import { sites } from '../../../lib/mercado-page.js';
 import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { verifySpecifications } from '../../five-point-writing/scripts/validate.js';
 import { checkModifier, reviewModifiers } from './modifier-evidence.js';
 
@@ -25,13 +31,56 @@ function sourceMarket(row) {
   return markets.size === 1 ? [...markets][0] : undefined;
 }
 export function canUseInListing(row) {
-  return !['待核实','不适用'].includes(row.fit);
+  return !keywordHasIdentifier(row) && !['待核实','不适用'].includes(normalizeMarketingKeyword(row).fit);
+}
+
+export function keywordExtractionChanges(existing, fresh, input, batch, keepMissing, {resetSelection=false}={}) {
+  fresh = fresh.filter(row=>!keywordHasIdentifier(row,input.identifiers)).map(normalizeMarketingKeyword);
+  const forms = keywordRepresentatives([...existing,...fresh].map(row=>row.term),input.market);
+  const incoming = new Map(fresh.map(row=>[forms.get(row.term),row]));
+  const matched = new Set();
+  const changes = [];
+  for (const prior of existing) {
+    if (keywordHasIdentifier(prior,input.identifiers)) {
+      changes.push({id:prior.id,superseded:true,active:false,userSelected:false});
+      continue;
+    }
+    const form = forms.get(prior.term);
+    if (matched.has(form)) {
+      changes.push({id:prior.id,superseded:true});
+      continue;
+    }
+    let updated = incoming.get(form);
+    if (!updated) {
+      if (!keepMissing) changes.push({id:prior.id,superseded:true});
+      else {
+        const checked = storedKeywordFit(prior,input);
+        if (checked !== prior) changes.push({...checked,active:canUseInListing(checked) && checked.active!==false});
+      }
+      continue;
+    }
+    if (prior.userVerification) {
+      const sameClaim = prior.userVerification.term === updated.term && prior.userVerification.zh === updated.zh;
+      updated = reviewedKeyword({...updated,userVerification:sameClaim && updated.fit !== '不适用' ? prior.userVerification : null});
+    }
+    incoming.delete(form);
+    matched.add(form);
+    const priorChoice=normalizeMarketingKeyword(prior);
+    const preference = resetSelection ? null : canUseInListing(priorChoice) ? (priorChoice.active ?? priorChoice.userSelected) : priorChoice.userSelected;
+    // Workbook updates merge fields. Remove evidence for an older formulation before saving the new one.
+    const cleared = Object.fromEntries(['anchor','factIds','modifierReview'].filter(k=>k in prior && !(k in updated)).map(k=>[k,null]));
+    changes.push({...cleared,...updated,id:prior.id,batch,
+      ...(resetSelection ? {userSelected:null} : typeof preference==='boolean' ? {userSelected:preference} : {}),
+      active:canUseInListing(updated) && preference!==false});
+  }
+  for (const row of incoming.values()) changes.push({...row,id:randomUUID(),batch});
+  return changes;
 }
 
 const format = '输出 JSON {terms:[{term,zh,intent,intentSecondary,fit,reason,layer,searchIntent,origin,sourceKeys:[],anchor,factKeys:[]}]}。'
   + 'layer 选其一：'+layers.join('、')+'。searchIntent 用具体句子说明买家想找、比较或解决什么。所有可采用的词都供标题选用。'
   + 'intent 从 '+categories.join('、')+' 中选，intentSecondary 有交叉时填另一分类，否则空。fit 从 '+fitValues.join('、')+' 中选。'
-  + 'reason 说明与本品的匹配证据及其标题表达价值。';
+  + 'zh 直接写词义。reason 写出支持该词的规格、部件或使用场景，按材料选择主语和句式，避免每项都以“本品”开头。';
 
 export function keywordInputs(project, facts, evidence) {
   const entries = [];
@@ -60,18 +109,20 @@ export function keywordInputs(project, facts, evidence) {
     add(row,'蓝鲸选品',[row.标题,...terms]);
   }
   for (const row of evidence.reviews || []) {
-    if (!row.kind) add(row,'买家评论原文',[row.评论原文 || row.text],!(row.ASIN || row.平台==='Amazon'));
+    if (!row.kind) add(row,'买家评论原文',reviewPassages(row.评论原文 || row.text),!(row.ASIN || row.平台==='Amazon'));
   }
   const confirmed=facts.filter(f=>f.confirmed!==false && f.value!=null && String(f.value).trim() &&
     !/^(?:未知|不清楚|未确认|未提供|待核实|未核实|未证实|unknown|n\/a)(?:$|[，。；：、 ])/iu.test(String(f.value).trim()));
-  return {market,name:project.name,sources:entries,facts:confirmed.map(({field,value,id,source,userValueRevisions,numberLocale,locale},i)=>
-    ({key:'F'+(i+1),id,field,value,source,userValueRevisions,numberLocale,locale}))};
+  const identifiers=evidence.identifiers || identifierTerms({project,sheets:{本品资料:facts,官网竞品:evidence.candidates,蓝鲸候选:evidence.blue}});
+  return {market,name:project.name,identifiers,scenes:evidence.scenes || [],sources:entries,facts:confirmed.map(({field,value,id,source,userValueRevisions,numberLocale,locale,supplierQuestion},i)=>
+    ({key:'F'+(i+1),id,field,value,source,userValueRevisions,numberLocale,locale,supplierQuestion}))};
 }
 
 async function keywordPrompt(task,input) {
   const guidance = await Promise.all(['references/decision-guide.md','templates/example.tsv'].map(path =>
     readFile(new URL('../'+path,import.meta.url),'utf8')));
-  return [task,format,listingNumberGuide(input.market),...guidance,JSON.stringify(input)].join('\n');
+  return [task,format,listingNumberGuide(input.market),...guidance,
+    '候选词和中文释义一律排除品牌名、系列名和型号代码。根据来源识别未列入 identifiers 的品牌和型号，保留通用品类、接口、技术标准及量值。',JSON.stringify(input)].join('\n');
 }
 
 async function askForTerms(task, project, facts, input, ask, validate) {
@@ -88,33 +139,54 @@ async function askForTerms(task, project, facts, input, ask, validate) {
   }
 }
 
-export async function extractKeywords(project, facts, evidence, ask) {
+function keywordBatches(sources) {
+  const local = sources.filter(source=>source.local);
+  const anchor = local.find(source=>source.label.startsWith('商品标题')) || local[0];
+  const batches = packBySize(local, row=>row.excerpts.join('').length, 9500, 30);
+  return batches.map(group=>group.includes(anchor) ? group : [anchor,...group]);
+}
+
+export async function extractKeywords(project, facts, evidence, ask, {reviewWithExisting=false}={}) {
   const input = keywordInputs(project,facts,evidence);
-  if (!input.sources.some(s=>s.local)) throw Error('缺少可定位的目标市场词组，请补采站内联想或同类标题。');
-  const task='依据市场证据拆解推荐词、商品写法和买家原话，再以确认事实拓展当地买家自然使用的词组。核心品名单列一次；自动生成的功能、性能、参数、配件和场景词使用独立的当地短语及对应中文短释义。保留参数名称、单位、部位和范围。按分层及证据规则输出，以可采用词为主，避免逐条列出竞品品牌及不适用规格。';
-  const prompt=await keywordPrompt(task,input);
-  const first=await ask(prompt);
+  const batches = keywordBatches(input.sources);
+  if (!batches.length) throw Error('缺少可定位的目标市场词组，请补采站内联想或同类标题。');
+  const factsForPrompt = await factExcerpts(input.facts, project.name, ask);
+  const task='从竞品原文中的场景和操作出发，判断买家会怎样搜索这个商品。按当地原话和已确认的本品事实提词，核心品名单列一次，按场景、需求和改变使用选择的属性给出独立短语，保留部位、数值、单位和条件。每批优先选最多 12 个不同购买意图，词条要能直接接在标题核心品名后。把评论里的动作、说明书句子、包装清单句留在证据栏，term 用买家会搜的配件、属性或用途短语；句中没有独立搜索意图就略过，避免重复已收词。只写一句中文释义和一句适用依据。scenes 仅供选取方向，词源必须能在 sources 的当地原文中找到。';
+  const report = {rows:new Map(),errors:[]};
   const review = async response => {
     try { return await reviewModifiers(Array.isArray(response?.terms)?response.terms:[],input.facts,ask); }
-    catch { return new Map(); } // Other independently evidenced words can still be used.
+    catch { return new Map(); }
   };
-  const report=inspectTerms(first,input,undefined,await review(first));
-  const accepted=[...report.rows.values()].filter(row=>row.active);
-  const gaps=[];
-  if (input.facts.length && !accepted.some(canUseInListing)) gaps.push('缺少适合标题的本品核心品名');
-  if (input.facts.length>=3 && !accepted.some(row=>['属性','功能','场景','问题'].includes(row.layer)))
-    gaps.push('核对已确认规格、功能和买家使用场景，补有独立购买意图的自然组合');
-  if (report.errors.length || gaps.length || !report.rows.size) {
+  for (const [i,sources] of batches.entries()) {
+    const evidence = {...input,sources};
+    const prompt = await keywordPrompt(task,{
+      ...evidence,
+      sources:sources.map(({key,label,excerpts})=>({key,label,excerpts})),
+      facts:factsForPrompt.map(({key,field,value,supplierQuestion})=>({key,field,value,supplierQuestion})),
+      retained:[...report.rows.values()].map(row=>row.term)
+    });
+    const response = await ask(prompt);
+    report.errors = [];
+    inspectTerms(response,evidence,report,await review(response));
+    const accepted = [...report.rows.values()].filter(row=>row.active);
+    const gaps = [];
+    if (i === batches.length - 1 && input.facts.length && !accepted.some(canUseInListing))
+      gaps.push('缺少适合标题的本品核心品名');
+    if (i === batches.length - 1 && input.facts.length >= 3 && !accepted.some(row=>['属性','功能','场景','问题'].includes(row.layer)))
+      gaps.push('只补与确认事实及实际使用场景相关的意图');
+    if (!report.errors.length && !gaps.length && report.rows.size) continue;
     const correction='\n仅修复下列无效词或补所列缺口，返回新增或修复的 terms。已通过的词无须重新生成。没有依据可返回空数组。\n'+
       JSON.stringify({无效词:report.errors,缺口:gaps,已保留:[...report.rows.values()].map(row=>row.term)});
     let repaired;
-    try { repaired=await ask(prompt+correction); }
+    try { repaired = await ask(prompt+correction); }
     catch (error) {
       if (!accepted.length && (input.facts.length || !report.rows.size)) throw error;
     }
-    if (repaired) inspectTerms(repaired,input,report,await review(repaired));
+    if (repaired) inspectTerms(repaired,evidence,report,await review(repaired));
   }
-  return usableResults(report,input);
+  const rows = usableResults(report,input);
+  if (reviewWithExisting) return rows;
+  return applySynonymGroups(rows,await keywordSynonymGroups(project,rows,ask)).filter(row=>!row.superseded);
 }
 
 export async function classifyManualKeywords(project, facts, terms, ask, legacyCombinations=new Set()) {
@@ -128,7 +200,9 @@ export async function classifyManualKeywords(project, facts, terms, ask, legacyC
       return terms.map(term=>{
         const item=returned.get(norm(term));
         if (!item) throw Error('遗漏或改写了用户确认的词组：'+term);
-        const row={...classifiedTerm(item),term};
+        if (keywordHasIdentifier(item,input.identifiers)) throw Error('关键词不得使用品牌或型号「'+term+'」。');
+        const row={...classifiedTerm(normalizeMarketingKeyword(item)),term};
+        if (isMarketingModifier(term)) return row;
         if (row.fit==='可采用' && (legacyCombinations.has(term) || hasText(item.anchor) ||
           ['材质','规格属性','品牌型号','功能技术','用途场景','需求痛点'].includes(row.intent))) {
           const anchor=norm(item.anchor);
@@ -180,8 +254,26 @@ function modifierRecord(item,citedFacts,review) {
   } : {})};
 }
 
+function checkProfessionalGrade(row,facts) {
+  const grade = /\b(?:profissional|profesional|professional)\b|专业级|专业施工级/iu;
+  if (row.fit==='可采用' && grade.test(row.term) && /专业.{0,4}级/u.test(row.zh) &&
+      !facts.some(f=>grade.test(String(f.value))))
+    return {...row,fit:'待核实',active:false,reason:'现有资料列出了规格，尚未说明专业等级。'};
+  return row;
+}
+
+export function verifiedTitleKeywordFacts(rows) {
+  return rows.filter(row => row.active !== false && !row.superseded && row.userVerification &&
+    row.userVerification.term === row.term && row.userVerification.zh === row.zh && canUseInListing(reviewedKeyword(row)))
+    .map(row => ({id:row.id, field:'用户核实的关键词', value:row.zh, source:'关键词勾选确认'}));
+}
+
 export function storedKeywordFit(row,input) {
+  if (row.userVerification) return reviewedKeyword(row);
+  if (isMarketingModifier(row.term)) return normalizeMarketingKeyword(row);
   if (!canUseInListing(row)) return row;
+  const graded = checkProfessionalGrade(row,input.facts);
+  if (graded !== row) return graded;
   if (row.origin==='组合拓展' && !Array.isArray(row.factIds))
     return {...row,fit:'待核实',reason:'请重新确认旧组合词所引用的本品资料。'};
   const facts=Array.isArray(row.factIds)?input.facts.filter(f=>row.factIds.includes(f.id ?? f.key)):input.facts;
@@ -205,8 +297,11 @@ function repeatsProductName(row,names) {
 }
 
 function verifiedTerm(item,{sources,facts,market},review,names) {
+    item = normalizeMarketingKeyword(item);
     const classified=classifiedTerm(item);
     const term=norm(classified.term);
+    if (/^(?:incluye|inclui|viene con|vem com|guarda (?:la|el|los|las)|guarde (?:a|as|o|os)|yo (?:uso|guardo)|eu (?:uso|guardo))\s/u.test(term))
+      throw Error('请把整句留作证据，取适合搜索和标题的功能、配件或用途短语：'+item.term);
     if (!Array.isArray(item.sourceKeys) || !item.sourceKeys.length) throw Error('关键词没有关联摘录。');
     const matched = [...new Set(item.sourceKeys)].map(key=>sources.find(s=>s.key===key));
     const origin=item.origin || '市场原词';
@@ -224,8 +319,8 @@ function verifiedTerm(item,{sources,facts,market},review,names) {
     const citedKeys=item.factKeys ?? [];
     if (!Array.isArray(citedKeys)) throw Error('本品事实编号应为数组。');
     const citedFacts=[...new Set(citedKeys)].map(key=>facts.find(f=>f.key===key));
-    const needsOwnEvidence=combined || (item.fit==='可采用' && facts.length &&
-      ['品牌型号','材质','规格属性','功能技术'].includes(item.intent));
+    const needsOwnEvidence=!isMarketingModifier(term) && (combined || (item.fit==='可采用' &&
+      ['品牌型号','材质','规格属性','功能技术'].includes(item.intent)));
     if (citedFacts.includes(undefined) || (needsOwnEvidence && !citedFacts.length))
       throw Error('组合拓展和本品主张须关联有效的已确认事实：'+item.term);
     if (combined) validateListingNumbers(item.term, market);
@@ -237,10 +332,10 @@ function verifiedTerm(item,{sources,facts,market},review,names) {
         citedFactIds:citedFacts.length ? citedFacts.map(f=>f.id ?? f.key) : undefined});
     }
     checkModifier(item,citedFacts,review);
-    return {...classified,origin,active:item.fit==='可采用',...(combined ? modifierRecord(item,citedFacts,review) : {}),
+    return checkProfessionalGrade({...classified,origin,active:item.fit==='可采用',...(combined || review ? modifierRecord(item,citedFacts,review) : {}),
       source:[origin,...matched.map(s=>s.label)].join('；'),
       evidence:[...matched.map(s=>[s.excerpts.find(v=>norm(v).includes(anchor)) || s.excerpts[0],s.url].filter(Boolean).join(' · ')),
-        ...citedFacts.map(f=>'本品 · '+f.field+'：'+f.value)].join('\n')};
+        ...citedFacts.map(f=>'本品 · '+f.field+'：'+f.value)].join('\n')},facts);
 }
 
 function inspectTerms(response,input,report={rows:new Map(),errors:[]},reviews=new Map()) {
@@ -252,6 +347,7 @@ function inspectTerms(response,input,report={rows:new Map(),errors:[]},reviews=n
   // Validate product names first so attribute rows can cite them regardless of model output order.
   const items=response.terms.toSorted((a,b)=>Number(isProductName(b || {}))-Number(isProductName(a || {})));
   for (const item of items) {
+    if (keywordHasIdentifier(item,input.identifiers)) continue;
     try {
       const row=verifiedTerm(item,input,reviews.get(item?.term),names);
       if (isProductName(row)) names.add(norm(row.term));

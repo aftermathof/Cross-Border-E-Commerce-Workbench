@@ -3,9 +3,11 @@ import { pathToFileURL } from 'node:url';
 import { verifySpecifications } from '../../../lib/listing-specifications.js';
 export { verifySpecifications };
 import { validateDescription } from '../engine.js';
+import { identifierTerms } from '../../../public/js/listing-identifiers.js';
 
 export function evaluate(raw, material = {}) {
-  const result = validateDescription(raw, undefined, material.market);
+  const terms = material.identifiers || identifierTerms({project:material.product,sheets:{本品资料:material.facts}});
+  const result = validateDescription(raw, undefined, material.market, terms);
   const allowed = new Set((material.facts || []).map((row) => row.id));
   const candidates =
     material.sellingCandidates && new Map(material.sellingCandidates.map((row) => [row.id, row]));
@@ -34,7 +36,7 @@ export function evaluate(raw, material = {}) {
     if (!candidate || usedCandidates.has(candidate.id))
       throw Error('每条五点必须引用一个不同的已入选卖点编号。');
     if (cited.some(id => candidates.has(id) && id !== candidate.id)) throw Error('只能引用当前卖点的用户确认。');
-    if (!candidate.matchConfirmedFacts && cited.some(id => !candidate.factIds?.includes(id)))
+    if (cited.some(id => !candidate.factIds?.includes(id)))
       throw Error('本条事实编号须来自其入选卖点的支持证据。');
     usedCandidates.add(candidate.id);
     return {

@@ -1,17 +1,21 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { askCodex } from '../../../lib/codex-model.js';
+import { askWorkbench } from '../../../lib/workbench-model.js';
+import { distinctCatalogProducts } from '../../../lib/product-identity.js';
 import { productIdentity } from '../../../lib/library-research.js';
 import { listingFacts, peerValueFromQuote, peerValueMatches, userSpecifications, verifySpecifications } from '../../../lib/listing-specifications.js';
 import { analyzeReviews, planReviewBatches } from '../../review-analysis/scripts/themes.js';
 import { rejectedBlueIds } from '../../../public/js/blue-selection.js';
+import { isPriceDimension, recordedPrice } from '../../../public/js/price-fields.js';
+import { supplierQuestionText } from '../../../public/js/supplement-questions.js';
+import { uniqueGalleryImages } from '../../../public/js/gallery-images.js';
 import { indexReviews, themeReviews, reviewCitations, citedThemes } from './review-evidence.js';
+import { usableReviewThemes } from '../../review-analysis/scripts/passages.js';
+import { evidenceExcerpts, packBySize, scooterWheelDimension } from './evidence-packets.js';
+import { asksForTestConditions } from './supplier-shortlist.js';
 
 const clean = value => String(value ?? '').replace(/\s+/gu, ' ').trim();
 const normalize = value => clean(value).normalize('NFKC').toLowerCase();
-const clause = value => clean(value).replace(/[。！？；：，、;,:!?\s]+$/gu,'');
-const sentences = (...values) => [...new Set(values.map(clause).filter(Boolean))].join('。').replace(/([。！？])[，。]+/gu,'$1')+'。';
-const firstSentence = value => clause(clean(value).match(/^[^。！？]+/u)?.[0]);
 const digest = (...keys) => createHash('sha256').update(JSON.stringify(keys)).digest('hex').slice(0,24);
 const words = value => Array.isArray(value) ? value.map(clean).filter(Boolean).join('；') : clean(value);
 const file = name => readFile(new URL('../'+name,import.meta.url),'utf8');
@@ -39,7 +43,7 @@ function pricedObservations(book) {
     const coverage=typeof mark.coverage==='string' ? JSON.parse(mark.coverage || '{}') : mark.coverage;
     if (!coverage || coverage.scope?.categoryId!==book.project.categoryId) continue;
     for (const row of coverage.核价记录 || []) {
-      if (row.状态!=='排除' || !row.价格依据 || !row.标题 || !row.折后价 || row.币种!==book.project.currency) continue;
+      if (row.状态!=='排除' || !row.价格依据 || !row.标题 || !recordedPrice(row) || row.币种!==book.project.currency) continue;
       if (!clean(row.匹配依据)) continue;
       const identity=productIdentity('mercado',row.链接);
       if (!identity || identity!=='mercado:offer:'+row.商品ID) continue;
@@ -60,33 +64,35 @@ function productCards(book) {
     const key=row.商品身份 || productIdentity(row.平台==='Amazon'?'amazon':'bluewhale',row.链接,row.商品ID || row.ASIN) || row.id;
     if (!key) continue;
     const previous=byKey.get(key) || {};
-    byKey.set(key,{...previous,...Object.fromEntries(Object.entries(row).filter(([,v])=>v!=null && v!==''))});
+    const fields=Object.fromEntries(Object.entries(row).filter(([,v])=>v!=null && v!==''));
+    if ('价格' in fields || '折后价' in fields) fields.价格=recordedPrice(row);
+    byKey.set(key,{...previous,...fields});
   }
-  return [...byKey].map(([key,r],index)=>{
-    const price=Number(r.折后价);
-    const verified=r.价格核对状态==='已核实' && Number.isFinite(price) && price>0;
+  const official = new Set(batchRows(book,'官网竞品').map(row=>row.id));
+  return distinctCatalogProducts(byKey, entry=>entry[1], ([,row])=>Number(official.has(row.id))).map(([key,r],index)=>{
+    const price=r.价格;
+    const verified=r.价格核对状态==='已核实' && price>0;
     const currency=clean(r.币种);
-    const fragment=clean(r.价格依据).replace(/\s*([,.])\s*/gu,'$1');
-    const localAmount=Number.isFinite(price)?price.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2}):'';
-    const afterPrice=localAmount && fragment.includes(localAmount)?fragment.split(localAmount)[1]:'';
-    const payment=afterPrice && /^\s*(?:\d+%\s*OFF\s*)?(?:no|por|via|com)\s+Pix\b/iu.test(afterPrice)?'Pix 报价':'';
     const priceBand=!verified || !currency ? '价格待核实' : currency!==project.currency ? '跨币种'
       : price>project.price ? '高价' : price<project.price ? '低价' : '同价';
     const selected=words(r.所选规格);
-    const extracts=[r.标题,selected && '所选规格：'+selected,r.报价ID && '报价 ID：'+r.报价ID,r.商品参数,r.功能,r.用途,r.页面要点,r.详细描述].map(words).filter(Boolean);
-    const pictures=[...[r.主图及轮播图].flat(),r.主图,r.imageUrl,r.图片链接].filter(v=>typeof v==='string');
+    const extracts=[r.标题,selected && '所选规格：'+selected,r.报价ID && '报价 ID：'+r.报价ID,r.商品参数,r.功能,r.用途,r.页面要点,r.详细描述]
+      .flatMap(value=>Array.isArray(value) ? value.map(words) : [words(value)]).filter(Boolean);
+    const pictures=uniqueGalleryImages([...[r.主图及轮播图].flat(),r.主图,r.imageUrl,r.图片链接],r.视频封面 || []);
     const imageUrl=pictures.find(url=>{
       try {const u=new URL(url);return u.protocol==='https:' && /(?:^|\.)(?:mlstatic\.com|media-amazon\.com|ssl-images-amazon\.com|images-amazon\.com)$/iu.test(u.hostname);}catch{return false;}
     }) || '';
     return {key:'P'+(index+1),identity:key,productId:r.商品ID || r.ASIN || '',title:r.标题 || r.商品名称 || '竞品',
       source:r.链接 || r.证据位置 || r.蓝鲸页面 || '',origin:r.来源 || r.平台 || '蓝鲸候选',
       platform:r.平台 || (key.startsWith('amazon:')?'Amazon':'美客多'),imageUrl,matchReason:clean(r.匹配依据),
-      price:verified?price:null,currency,priceBand,payment,extracts,selectedVariants:r.所选规格 || [],offerId:r.报价ID || ''};
+      price:verified?price:null,currency,priceBand,extracts};
   });
 }
 
-function baseRow(book,card,dimension) {
-  return {id:book.project.batch+'/compare/'+digest(card.identity,normalize(dimension)),kind:'comparison',batch:book.project.batch,
+function baseRow(book,card,dimension,sceneKey='') {
+  // Existing workbooks refer to this row by a digest of its original dimension name.
+  const identity=sceneKey ? digest(card.identity,normalize(dimension),sceneKey) : digest(card.identity,normalize(dimension));
+  return {id:book.project.batch+'/compare/'+identity,kind:'comparison',batch:book.project.batch,
     dimension,competitor:card.title,productId:card.productId,price:card.price,currency:card.currency,questionId:'',
     productIdentity:card.identity,platform:card.platform,...(card.imageUrl ? {imageUrl:card.imageUrl} : {}),priceBand:card.priceBand,链接:card.source};
 }
@@ -102,13 +108,13 @@ export function cleanComparisonLabels(book, result) {
   const change=(row,fields)=>({...row,...Object.fromEntries(fields.filter(f=>typeof row[f]==='string')
     .map(f=>[f,readable(row[f],row.competitor)]))});
   return {...result,analysis:(result.analysis || []).map(r=>{
-    const output=change(r,['dimension','ownValue','competitorValue','finding','impact','question','scene','boundary','vocEvidence','researchCheck']);
+    const output=change(r,['dimension','ownValue','competitorValue','finding','impact','question','scene','need','boundary','vocEvidence','researchCheck']);
     if(r.researchCheck && r.evidence?.endsWith('工作台待复核：'+r.researchCheck)) {
       output.evidence=r.evidence.slice(0,-r.researchCheck.length)+output.researchCheck;
     }
     return output;
   }),
-    missing:(result.missing || []).map(r=>change(r,['field','evidence']))};
+    missing:(result.missing || []).map(r=>change(r,['field','evidence','supplierQuestion','scene','need','decisionImpact']))};
 }
 
 const missingReview = '尚未采到同一商品、同一维度的买家原话。';
@@ -124,8 +130,8 @@ function evidenceText(row, fact, citations) {
     ...examples.map(q=>[q.quote,q.source].filter(Boolean).join(' '))].filter(Boolean).join(' · ');
 }
 
-function recheckStoredComparison(row, themes, book, originals, cards, disputed) {
-  if (row.kind!=='comparison' || row.dimension==='折后价' || row.superseded) return row;
+function recheckStoredComparison(row, themes, book, originals, cards) {
+  if (row.kind!=='comparison' || isPriceDimension(row.dimension) || row.superseded) return row;
   const candidates=row.productIdentity ? [] : cards.filter(c=>c.productId===row.productId && c.title===row.competitor);
   const identity=row.productIdentity || (candidates.length===1 && candidates[0].identity);
   const locale=row.platform==='Amazon' ? 'en-US' : book.project.market;
@@ -141,152 +147,156 @@ function recheckStoredComparison(row, themes, book, originals, cards, disputed) 
     !citations.some(c=>c.themeId===q.themeId && c.reviewId===q.reviewId && c.quote===q.quote)) ||
     prior.some(id=>!row.reviewEvidence && themes.find(t=>t.id===id)?.excerpt!==citations.find(q=>q.themeId===id)?.quote);
   const confirmed=row.evidence?.match(/ · 用户确认：[^\n]*$/u)?.[0] || '';
-  if (rejected) disputed.add(identity);
   return {...row,...(wrongValue ? {competitorValue:peerValueFromQuote(row.peerQuote,row.dimension,locale)} : {}),...(rejected ? {scene:'',impact:'实际使用效果待核实',
     finding:row.peerQuote ? '竞品页面记载「'+row.peerQuote+'」。' : '竞品页面未披露该项。',
     boundary:'按该商品该维度的资料重新核对判断。'} : {}),vocEvidence:themeSummary(relevant) || missingReview,
     reviewThemeIds:ids,reviewEvidence:citations,evidence:evidenceText(row,fact,citations)+confirmed};
 }
 
-function priceRow(book,c,comparisons,themes,pricing={}) {
-  const {price,currency}=book.project, comparable=['高价','低价','同价'].includes(c.priceBand);
-  const delta=comparable ? Math.round(Math.abs(c.price-price)*100)/100 : null;
-  const difference=comparable ? (delta ? '该竞品比本品'+(c.price>price?'贵 ':'便宜 ')+delta+' '+currency : '两款已记录的折后价相同')
-    : c.priceBand==='跨币种' ? '币种不同，保留原币报价' : '官网当前折后价待核实';
-  const preferred=Array.isArray(pricing.dimensions)?pricing.dimensions:[];
-  const score=r=>(r.peerQuote && r.ownFactId ? 10:0)+(preferred.includes(r.dimension)?4:0)+(r.reviewThemeIds?.length?2:0)+(r.peerQuote?1:0);
-  const useful=comparisons.filter(r=>r.peerQuote || r.ownFactId).sort((a,b)=>score(b)-score(a));
-  const top=useful.slice(0,2);
-  const ownFacts=(book.sheets['本品资料'] || []).filter(r=>r.confirmed!==false && clean(r.value));
-  const hypotheses=(Array.isArray(pricing.hypotheses)?pricing.hypotheses:[]).flatMap(h=>{
-    const fact=ownFacts.find(r=>r.id===h.ownFactId);
-    const ownQuote=clean(h.ownQuote),peerQuote=clean(h.peerQuote);
-    if (!fact || !ownQuote || !normalize(fact.value).includes(normalize(ownQuote)) ||
-        !clean(h.mechanism) || !clean(h.buyerOutcome) ||
-        (peerQuote && !c.extracts.some(s=>normalize(s).includes(normalize(peerQuote))))) return [];
-    return [{ownFactId:fact.id,ownQuote,peerQuote,mechanism:clean(h.mechanism),buyerOutcome:clean(h.buyerOutcome),
-      limit:clean(h.limit),sellerQuestion:clean(h.sellerQuestion)}];
-  }).slice(0,2);
-  const bothKnown=top.some(r=>r.ownFactId && r.peerQuote && !/未知|未披露|未提供|未核实|待核实/u.test(r.ownValue+' '+r.competitorValue));
-  const buyerValue=top.map(r=>[r.scene,r.impact].filter(Boolean).join(' · '));
-  const supported=bothKnown && (hypotheses.length || top.some(r=>preferred.includes(r.dimension)));
-  const decision=supported && !/^(?:价格|价差|该?竞品比|本品比).{0,12}(?:贵|便宜|低|高|BRL|MXN)/iu.test(clean(pricing.buyerChoice)) ?
-    clean(pricing.buyerChoice) : '';
-  const comparableFeature=top.find(r=>r.ownFactId && r.peerQuote);
-  const firstChoice=decision || (hypotheses.length ? '看重'+hypotheses[0].buyerOutcome+'的买家，可优先核对本品的「'+hypotheses[0].ownQuote+'」'
-    : comparableFeature ? comparableFeature.finding
-    : c.priceBand==='低价'?'现有资料尚不足以判断哪类买家值得为本品多付，先核实两款对应的销售配置。':
-      '两款能否替代使用仍待核实，先核对购买任务和对应的销售配置。');
-  const alternatives=clean(pricing.alternative) || (c.payment?'需区分支付优惠与产品配置差异':'需核对同一销售规格、随附配件和付款条件');
-  const scopeRow=comparisons.find(row=>row.dimension===pricing.scopeDimension);
-  const scopeNote=scopeRow?.finding || (!comparisons.length || pricing.scopeDimension==='' ? '替代关系待核实，当前报价只作参考' : '');
-  const priceBoundary=comparable && delta ? '现有证据不能确定差价来自哪一项，'+alternatives : c.priceBand==='跨币种' ? '未做汇率、税费和支付条件换算。' : '';
-  const boundary=scopeNote ? sentences(scopeNote,priceBoundary) : priceBoundary;
-  const check=clean(pricing.nextCheck) || (top.length?'核对竞品该规格「'+top[0].dimension+'」的原文及同条件实测。':'补查本次报价对应的商品规格和装箱单。');
-  // Price validation and rival page lookups belong to the research workflow.
-  const questions=[...hypotheses.map(h=>h.sellerQuestion),...top.map(r=>r.question)].filter(v=>clean(v) && !/竞品|对手|对方|两款|其他卖家|优惠价|分期价/u.test(v));
-  const question=questions[0] || '';
-  const cited=citedThemes(themes,top.flatMap(r=>r.reviewEvidence || []));
-  const linked=cited.map(t=>t.id);
-  // One short piece for each direction. The full quotes and counts stay on the review sheet.
-  const representative=[...Map.groupBy(cited,t=>t.sentiment).values()].map(items=>items[0]);
-  const vocEvidence=themeSummary(representative) || missingReview;
-  const mechanisms=hypotheses.map(h=>sentences('本品资料「'+h.ownQuote+'」：'+clause(h.mechanism),
-    '可能带来的体验：'+clause(h.buyerOutcome),h.peerQuote?'竞品披露「'+h.peerQuote+'」':'竞品未披露对应配置，独有性待核实',h.limit));
-  const principal=hypotheses[0];
-  const condition=principal ? firstSentence(principal.limit) || (!principal.peerQuote?'竞品是否同样具备「'+principal.ownQuote+'」仍待核实':'相关体验需同条件验证')
-    : firstSentence(top[0]?.boundary) || (comparable && delta?'已知信息不足以将价差归因于某项设计':'');
-  const choice=clause(firstChoice);
-  const finding=sentences(choice,condition && !choice.includes(condition) ? condition : '');
-  const cost=difference+(c.payment?'（'+c.payment+'）':'');
-  return {...baseRow(book,c,'折后价'),ownValue:price+' '+currency,competitorValue:c.price===null?'待核实':c.price+' '+c.currency,
-    scene:top.map(r=>r.scene).filter(Boolean).join('；'),impact:[...buyerValue,cost].filter(Boolean).join('；'),
-    finding,vocEvidence,boundary,question,researchCheck:check,
-    pricingBasis:{...(pricing.scopeDimension!=null ? {scopeDimension:pricing.scopeDimension} : {}),dimensions:top.map(r=>r.dimension),nextCheck:check,buyerChoice:decision,alternative:alternatives,hypotheses},
-    reviewThemeIds:linked,evidence:[...mechanisms,c.origin,c.source,c.offerId && '报价 ID：'+c.offerId,
-      c.selectedVariants.length && '所选规格：'+words(c.selectedVariants),
-      ...top.map(r=>r.dimension+'证据：'+r.evidence),'工作台待复核：'+check].filter(Boolean).join(' · ')};
-
-}
-
 export function refreshPriceSummaries(book,report) {
   const cards=productCards(book);
-  const themes=(report.reviewThemes || batchRows(book,'评论原文')).filter(r=>r.kind==='reviewTheme' && !r.superseded);
+  const raw=batchRows(book,'评论原文');
+  const themes=usableReviewThemes(report.reviewThemes ? [...raw.filter(r=>!r.kind),...report.reviewThemes] : raw);
   const originals=indexReviews(batchRows(book,'评论原文'));
-  const disputed=new Set();
-  const checked=report.analysis.map(row=>recheckStoredComparison(row,themes,book,originals,cards,disputed));
-  const analysis=checked.map(row=>{
-    if(row.kind!=='comparison' || row.dimension!=='折后价' || row.superseded) return row;
-    const card=cards.find(c=>row.productIdentity ? c.identity===row.productIdentity : row.productId===c.productId && row.competitor===c.title);
-    if(!card) return row;
-    const related=checked.filter(r=>r.kind==='comparison' && !r.superseded && r.dimension!=='折后价' &&
-      (r.productIdentity ? r.productIdentity===card.identity : r.productId===card.productId && r.competitor===card.title));
-    const invalid=disputed.has(card.identity) || row.reviewThemeIds?.some(id=>!related.some(r=>r.reviewThemeIds?.includes(id)));
-    return {...row,...priceRow(book,card,related,themes,invalid ? {} : row.pricingBasis)};
-  });
+  const analysis=report.analysis.filter(row=>!isPriceDimension(row.dimension))
+    .map(row=>recheckStoredComparison(row,themes,book,originals,cards));
   return cleanComparisonLabels(book,{...report,analysis});
 }
 
-export async function analyzeBook(book,{ask=askCodex,saveReviewBatches,progress}={}) {
-  const [instructions,reference,template]=await Promise.all([file('SKILL.md'),file('references/comparison.md'),file('templates/analysis.json')]);
+function bundleEvidenceMatches(value,quote) {
+  if (!/随附|随箱(?:附|带|含)|附送|附带|标配|附赠/u.test(value) || /未披露|未核实|待核实/u.test(value)) return true;
+  const negative=/不(?:包含|含|随附|附带|附送)|未(?:随附|附带)|non?\s+(?:se\s+)?inclu|n[aã]o\s+(?:inclu|acompanha)|not included|does not (?:include|come with)|sold separately|vendid[oa] (?:por separado|separadamente)/iu;
+  const explicit=/随附|随箱|标配|附赠|含|附|带|acompanh|inclu|inclú|acompaña|comes with|supplied|in the box|packed with|with (?:a |the )?(?:stand|tripod)|viene con|vem com/iu;
+  return String(quote || '').split(/[。；;.\n]/u).some(part=>
+    negative.test(value) ? negative.test(part) : explicit.test(part) && !negative.test(part));
+}
+
+function readNeeds(audit,{byKey,themeMap,originals,products,userValues,material,project}) {
+  assert(Array.isArray(audit?.needs) && Array.isArray(audit.analysis) && Array.isArray(audit.missing),
+    '需要 needs、analysis 和 missing 列表。请先归纳场景，按场景比较。');
+  const needs=new Map();
+  for(const n of audit.needs) {
+    assert(clean(n.key) && /\p{Script=Han}/u.test(n.scene) && /\p{Script=Han}/u.test(n.need) && !needs.has(n.key),
+      '场景须用中文写清使用任务、细分需求和唯一编号。');
+    const sources=(Array.isArray(n.sources)?n.sources:[]).flatMap(s=>{
+      const card=byKey.get(s?.productKey),quote=clean(s?.quote);
+      if(!card || !quote || [project.name,project.categoryName,project.localName].some(s=>s && normalize(s)===normalize(quote))) return [];
+      // An identifier or a bare offer contains no use condition.
+      if (/^(?:(?:R\$|US\$|MX\$|\$|BRL|MXN|USD)\s*)?[\d.,\s]+(?:BRL|MXN|USD)?(?:\s+(?:no|via) Pix)?$/iu.test(quote) ||
+          /^(?:报价\s*ID[：:]|ASIN[：:]|ML[BM]-?\d+$)/iu.test(quote)) return [];
+      if(card.extracts.some(v=>v.includes(quote))) return [{productIdentity:card.identity,quote,source:card.source}];
+      const theme=themeMap.get(s.reviewKey);
+      if(!theme || theme.商品身份!==card.identity) return [];
+      const hit=themeReviews(theme,originals).find(r=>r.text.includes(quote));
+      return hit ? [{productIdentity:card.identity,reviewId:hit.id,quote,source:hit.source}] : [];
+    });
+    assert(sources.length && sources.length===n.sources.length,'场景「'+n.scene+'」须逐件引用实际出现的商品或评论原句。');
+    needs.set(n.key,{scene:clean(n.scene),need:clean(n.need),sources});
+  }
+  const compared=new Set();
+  for(const row of audit.analysis) {
+    const card=byKey.get(row.productKey);
+    const context=needs.get(row.sceneKey);
+    assert(card && context?.sources.some(s=>s.productIdentity===card.identity),'比较行须指向该商品有原文依据的场景。');
+    assert(!isPriceDimension(row.dimension) && !/^(?:参数|性能|产品性能|功能|产品参数|质量)$/u.test(clean(row.dimension)),
+      '请写明影响该场景的具体参数、性能指标或使用条件，价格仅用于选品。');
+    const source=Number.isInteger(row.peerExtract) ? card.extracts[row.peerExtract-1] : '';
+    if (!clean(row.peerQuote) && source && source.length<=260 && !/^(?:未披露|未提供|未核实|未知|待核实)$/u.test(clean(row.competitorValue))) row.peerQuote=source;
+    const quote=clean(row.peerQuote);
+    assert(quote ? card.extracts.some(s=>normalize(s).includes(normalize(quote))) :
+      /未披露|未提供|未核实|未知|待核实/u.test(row.competitorValue),
+      '「'+card.title+'」的「'+row.dimension+'」原文引用无法定位：'+(quote.slice(0,140) || '缺少原句')+
+      '。从该商品 extracts 原样选一个连续片段。短要点也可只填 peerExtract（首条为 1）并将 peerQuote 留空。');
+    assert(!scooterWheelDimension(project.name,card.title,row.dimension),'滑板车整车不比较轮径，请改为影响该任务的其他参数。');
+    assert(bundleEvidenceMatches(row.competitorValue,row.peerQuote),
+      '「'+row.dimension+'」的引文只证明结构或适配时，不得断言随箱附带；请逐项比较并引用明确的装箱原文。');
+    compared.add(card.key);
+  }
+  for(const product of products) {
+    if(compared.has(product.key)) continue;
+    const gap=audit.unresolved?.find(g=>g.productKey===product.key && clean(g.reason));
+    assert(gap && ![...needs.values()].some(n=>n.sources.some(s=>s.productIdentity===product.identity)),
+      '「'+product.title+'」缺少已核实场景的比较行；未采到使用场景时须在 unresolved 说明缺哪项证据。');
+  }
+  if (userValues.length) {
+    const claims=audit.analysis.filter(row=>row.ownFactId).map(row=>row.ownValue);
+    for (const claim of claims) verifySpecifications({text:claim},{facts:material,market:project.market,conflictsOnly:true});
+  }
+  return needs;
+}
+
+function supplierQuestionFits(question,row,card) {
+  if (!question || !/[？?]$/u.test(question) || !/\p{Script=Han}/u.test(question) ||
+      /[？?].+[？?]|竞品|竞争对手|其他卖家|两款|决策边界|购买决策|使用决策|适配边界/u.test(question)) return false;
+  const topic=question+' '+row.dimension;
+  if (/激光|出光/u.test(topic)) {
+    const contexts=card.extracts.join(' ');
+    const hand=/手持|hand.?held|port[aá]til|en la mano/iu, stand=/支架|三脚架|trip[oó]|suporte|bracket/iu;
+    const spatial=/距离|量程|高度|对准|射出|在哪|朝向|哪个方向|哪一面|哪一侧|出光位置/u.test(question);
+    if (spatial && hand.test(contexts) && stand.test(contexts) && !/手持|拿在手上|拿在手里|支架|三脚架|固定在/u.test(question)) return false;
+    const outputs=[/水平线|horizontal/iu,/垂直线|vertical/iu,/测距|激光点|punto|ponto|distance/iu].filter(p=>p.test(contexts));
+    if (spatial && /出光口|激光出口|激光孔/u.test(question) && outputs.length>1 &&
+        !/测距用|测距的|用于测距|水平线|垂直线|激光点|打点/u.test(question)) return false;
+  }
+  return true;
+}
+
+export async function analyzeBook(book,{ask=askWorkbench,saveReviewBatches,progress}={}) {
+  const [instructions,template]=await Promise.all([file('references/model-task.md'),file('templates/analysis.json')]);
   const cards=productCards(book),project=book.project;
   const material=listingFacts(book);
-  const facts=material.filter(r=>clean(r.value)).map(({id,field,value,source})=>({id,field,value,source}));
+  const facts=material.filter(r=>clean(r.value)).map(({id,field,supplierQuestion,value,source})=>({id,field,supplierQuestion,value,source}));
   const userValues=userSpecifications(material);
   const byFact=new Map(facts.map(f=>[f.id,f]));
-  const confirmed=new Set(facts.map(f=>normalize(f.field)));
+  const confirmed=new Set(material.filter(f=>!f.supplierQuestion).map(f=>normalize(f.field)));
+  const answered=material.filter(f=>f.supplierQuestion && clean(f.value));
   const reviewRows=await analyzeReviews(batchRows(book,'评论原文'),project.batch,ask,{
     checkpoints:batchRows(book,'采集进度'),saveBatches:saveReviewBatches,progress
   });
   const originals=indexReviews(batchRows(book,'评论原文'));
   const records=[];
+  const unresolved=[];
   const questions=new Map();
-  const batches=cards.length ? chunks(cards,5) : [[]];
+  const questionIdsByText=new Map();
+  const compactFacts=[];
+  for (const f of facts) {
+    const excerpts=await evidenceExcerpts([f.value],project.name+' · '+f.field,ask,Math.max(300,Math.floor(6500/facts.length)));
+    if(excerpts.length) compactFacts.push({...f,value:excerpts.join('\n')});
+  }
+  const compactProducts=[];
+  for (const c of cards) {
+    const extracts=await evidenceExcerpts(c.extracts,c.title,ask,4200);
+    compactProducts.push({...c,extracts});
+  }
+  const batches=packBySize(compactProducts,c=>JSON.stringify(c.extracts).length,6500,4);
+  const knownNeeds=new Map();
   for (const [index,products] of batches.entries()) {
     await progress?.('正在比较竞品参数与买家反馈，第 '+(index+1)+' 批，共 '+batches.length+' 批');
     const byKey=new Map(products.map(c=>[c.key,c]));
     const themeMap=new Map(reviewRows.filter(t=>products.some(c=>c.identity===t.商品身份)).map((t,i)=>['V'+(i+1),t]));
-    const prompt=[instructions,reference,'归纳竞品差异。按这个 JSON 模板输出，缺项与问题只写真实数据；空集返回空数组。',template,
-      '每款有证据的产品都需比较，一款可有多条。数值价差由程序计算。对每件商品的 pricing 选能左右购买决定的已比较维度，并在 nextCheck 写一个最能验证价值的具体问题。'+
-      '逐件输出 pricing。先核对所选型号的原文；matchReason 是初筛理由。仅有标题时标记替代关系待核实，本品事实只能说明已知用途。'+
-      'hypotheses 不是再抄功率电压：引用本品连续原文，追问该特征为什么有用、在谁的什么任务中产生可观察结果、缺什么证据就不能当溢价理由。'+
-      '例如滤网可拆能让人取下清理；不能未经测试推导寿命更长。无刷电机本身不能证明更静音，需测距/档位明确的噪音对照。没有这类事实可给空数组。'+
-      'buyerChoice 按任务交代双方各自适用的条件。间接参照说明能力、供电或套装差异怎样改变用法，价差只能作为报价背景。证据不足时指出待核实之处。不要让用户去核查竞品：竞品的销售配置、付款条件由工作台补查，sellerQuestion 和 missing 只问与本品有关、用户能提供的具体记录或实测。'+
-      '写出谁在什么条件下会得益、有何取舍、哪些体验还需验证。逐句看同商品 quotes，按原话实际涉及的属性、型号、规格和指代选择正反例，主题标签可能有误。reviewEvidence 的 key 为主题编号，quote 须逐字引用表达该属性体验的完整原句。可匹配同义和隐含体验；无对应原话时留空。支付方式和规格差异可能影响价格，未知时不得断言成本或定价原因。'+
-      '同一本品参数发生冲突时，按用户输入或最新更正的值比较，userSpecifications 给出对应量值及资料编号。'+
-      'ownFactId 对应已确认资料编号，未知时给空串。peerQuote 必须是该商品 extracts 中连续的原文。使用原资料支持自身取舍和条件，不用“应该更好”等销售话术。'+
-      '同一缺项可关联多款竞品；请将 missing 中的 productKey 和 dimension 对应到该行。P1 等代号仅作输入关联，在可见文字中写“该竞品”或原商品型号。不把已答未知或不适用的字段再次当作问题。'+
-      '输入证据：'+JSON.stringify({name:project.name,category:project.categoryName,ownPrice:project.price,currency:project.currency,facts,userSpecifications:userValues,
-        products:products.map(({key,title,matchReason,origin,source,priceBand,price,currency,payment,extracts})=>({key,title,matchReason,origin,source,priceBand,price,currency,payment,extracts})),
+    const prompt=[instructions,'归纳竞品差异。按模板输出 JSON，缺项留空。',template,
+      '输入证据：'+JSON.stringify({name:project.name,category:project.categoryName,facts:compactFacts,userSpecifications:userValues,
+        knownNeeds:[...knownNeeds.values()].slice(0,20),
+        socialSceneLeads:project.socialSceneResearch?.batch===project.batch ? project.socialSceneResearch.scenes : [],
+        products:products.map(({key,title,extracts})=>({key,title,extracts})),
         reviews:[...themeMap].map(([key,t])=>({key,productKey:products.find(c=>c.identity===t.商品身份).key,
-          dimension:t.dimension,scene:t.scene,theme:t.theme,sentiment:t.sentiment,finding:t.finding,
-          sampleCount:t.sampleCount,sampleTotal:t.sampleTotal,quotes:themeReviews(t,originals).map(r=>r.text),boundary:t.boundary}))})].join('\n');
-    let audit=await ask(prompt);
-    if (userValues.length) {
-      // Check only claims about our product. Competitors can have different specifications.
-      const checkOwn = result => {
-        if (!Array.isArray(result?.analysis)) return;
-        const claims = result.analysis.filter(line=>line.ownFactId).map(line=>line.ownValue);
-        for (const price of Array.isArray(result.pricing) ? result.pricing : [])
-          if (Array.isArray(price.hypotheses)) claims.push(...price.hypotheses.map(h=>h.ownQuote));
-        for (const claim of claims)
-          verifySpecifications({text:claim},{facts:material,market:project.market,conflictsOnly:true});
-      };
-      try { checkOwn(audit); }
-      catch (error) {
-        audit=await ask('上次比较稿中的本品参数需要更正。'+error.message+'请据此重新比较。\n'+prompt);
-        checkOwn(audit);
-      }
+          dimension:t.dimension,scene:t.scene,sentiment:t.sentiment,
+          quotes:[...new Set(themeReviews(t,originals).map(r=>r.text))].slice(0,2)}))})].join('\n');
+    const batchContext={byKey,themeMap,originals,products,userValues,material,project};
+    let audit=await ask(prompt),needs;
+    try { needs=readNeeds(audit,batchContext); }
+    catch (error) {
+      audit=await ask('请修正本批比较结果。'+error.message+'\n'+prompt);
+      needs=readNeeds(audit,batchContext);
     }
-    assert(Array.isArray(audit?.analysis) && Array.isArray(audit.missing),'资料检查返回格式异常。');
+    for(const {scene,need} of needs.values()) knownNeeds.set(JSON.stringify([scene,need]),{scene,need});
     const compared=new Map();
-    const disputedPricing = new Set();
     for (const line of audit.analysis) {
       const card=byKey.get(line.productKey),dimension=clean(line.dimension);
+      const context=needs.get(line.sceneKey);
       assert(card && dimension && clean(line.finding) && clean(line.impact) && clean(line.competitorValue),'对比行缺少商品、维度、值、影响或结论。');
       assert(!line.ownFactId || byFact.has(line.ownFactId),'本品事实编号不存在。');
       const quote=clean(line.peerQuote);
-      assert(quote ? card.extracts.some(s=>normalize(s).includes(normalize(quote))) : /未披露|未提供|未核实|未知/.test(line.competitorValue),'竞品值缺少匹配的页面原文。');
       const locale=card.platform==='Amazon' ? 'en-US' : project.market;
       const wrongValue=quote && !peerValueMatches(clean(line.competitorValue),quote,dimension,locale);
       const own=byFact.get(line.ownFactId);
@@ -306,82 +316,90 @@ export async function analyzeBook(book,{ask=askCodex,saveReviewBatches,progress}
         proposed.some(p=>!citations.some(q=>q.themeId===p.themeId && p.quote && q.quote.includes(p.quote)));
       // The proposed conclusion may repeat the rejected quote. Rebuild this row from its verified sources.
       const rebuild=Boolean(wrongValue || rejectedCitation);
-      if (rebuild) disputedPricing.add(card.key);
-      const row={...baseRow(book,card,dimension),ownValue:own?line.ownValue:'未提供',
+      const row={...baseRow(book,card,dimension,context && JSON.stringify([context.scene,context.need])),ownValue:own?line.ownValue:'未提供',
         competitorValue:wrongValue?peerValueFromQuote(quote,dimension,locale):line.competitorValue,
-        scene:rebuild ? '' : clean(line.scene),
+        scene:context.scene,need:context.need,sceneEvidence:context.sources.filter(s=>s.productIdentity===card.identity),
         impact:rebuild ? '实际使用效果待核实' : line.impact,
         finding:rebuild ? (quote ? '竞品页面记载「'+quote+'」。' : '竞品页面未披露该项。') : line.finding,
         ownFactId:own?.id || '',peerQuote:quote,boundary:rebuild ? '按该商品该维度的资料重新核对判断。' : boundary,vocEvidence,
         reviewThemeIds:relevant.map(t=>t.id),reviewEvidence:citations,
         evidence:evidenceText({peerQuote:quote,链接:card.source},own,citations),question:''};
-      const index=line.productKey+'/'+normalize(dimension);
-      assert(!compared.has(index),'一个商品的同一维度重复。');
+      const index=[line.productKey,normalize(dimension),line.sceneKey || ''].join('/');
+      assert(!compared.has(index),'同一场景的商品和比较维度重复。');
       compared.set(index,row);records.push(row);
     }
-    for (const product of products) {
-      if (product.extracts.length>1) assert([...compared.keys()].some(k=>k.startsWith(product.key+'/')),
-        '缺少「'+product.title+'」的产品维度对比。');
-    }
     for (const item of audit.missing) {
-      assert(clean(item.field) && clean(item.reason),'缺项说明不完整。');
+      const context=needs.get(item.sceneKey);
+      if (!clean(item.supplierQuestion)) continue;
+      const question=supplierQuestionText(item);
+      const repeatedName=['这款','这台','这个'].map(prefix=>prefix+project.name).find(prefix=>question.startsWith(prefix));
+      const supplierText=repeatedName ? question.slice(repeatedName.length).replace(/^的/u,'') : question;
+      const reason=clean(item.decisionImpact);
+      if (!context || !reason || !clean(item.field)) continue;
       const field=normalize(item.field);
-      if (confirmed.has(field)) continue;
+      if (asksForTestConditions(item.field,supplierText) || confirmed.has(field) || answered.some(f=>normalize(f.supplierQuestion)===normalize(supplierText) ||
+          (normalize(f.field)===field && normalize(f.scene)===normalize(context.scene) && normalize(f.need)===normalize(context.need)))) continue;
       const card=byKey.get(item.productKey);
-      const row=compared.get(item.productKey+'/'+normalize(item.dimension));
-      assert(!products.length || (card && row),'追问须关联到对应商品和比较维度。');
-      const id=project.batch+'/question/'+digest(field);
-      const q=questions.get(id) || {id,batch:project.batch,field:item.field,confirmed:false,reasons:new Set()};
-      q.reasons.add([card && card.title,item.reason].filter(Boolean).join(' · '));
+      const row=compared.get([item.productKey,normalize(item.dimension),item.sceneKey].join('/'));
+      if (!card || !row || (row.ownFactId && !/未提供|未说明|未明确|未披露|不明确|未知|待核实/u.test(row.ownValue)) ||
+          !supplierQuestionFits(supplierText,row,card) ||
+          scooterWheelDimension(project.name,card.title,supplierText+' '+item.field)) continue;
+      const id=questionIdsByText.get(normalize(supplierText)) ||
+        project.batch+'/question/'+digest(field,normalize(context.scene),normalize(context.need),normalize(item.dimension));
+      questionIdsByText.set(normalize(supplierText),id);
+      const q=questions.get(id) || {id,batch:project.batch,field:clean(item.field),supplierQuestion:supplierText,
+        scene:context.scene,need:context.need,decisionImpact:reason,supplementQuestion:true,confirmed:false,reasons:new Set()};
+      q.reasons.add([card.title,reason].join(' · '));
       questions.set(id,q);
-      if (row) {row.question=item.reason;row.questionId=id;}
+      row.questionIds=[...new Set([...(row.questionIds || []),id])];
+      row.questionId=row.questionIds[0];
+      row.question=row.questionIds.map(id=>questions.get(id).supplierQuestion).join('\n');
     }
-    const pricing=Array.isArray(audit.pricing)?audit.pricing:[];
-    for(const product of products) records.push(priceRow(book,product,[...compared.values()].filter(r=>r.productIdentity===product.identity),
-      reviewRows,disputedPricing.has(product.key) ? {} : pricing.find(p=>p.productKey===product.key)));
+    for (const gap of audit.unresolved || []) {
+      const card=byKey.get(gap.productKey);
+      if (card && clean(gap.reason)) unresolved.push({productIdentity:card.identity,competitor:card.title,reason:clean(gap.reason)});
+    }
   }
   return cleanComparisonLabels(book,{analysis:records.sort((a,b)=>a.dimension.localeCompare(b.dimension,'zh-CN') || a.competitor.localeCompare(b.competitor)),
-    missing:[...questions.values()].map(({reasons,...q})=>({...q,evidence:[...reasons].join('\n')})),reviewThemes:reviewRows});
+    missing:[...questions.values()].map(({reasons,...q})=>({...q,evidence:[...reasons].join('\n')})),reviewThemes:reviewRows,unresolved});
 }
 
 export async function reviseAnswered(book,answers,ask) {
-  const reviewRows=batchRows(book,'评论原文').filter(r=>r.kind==='reviewTheme' && !r.superseded);
+  const reviewRows=usableReviewThemes(batchRows(book,'评论原文'));
   const stored=batchRows(book,'竞品分析').filter(r=>r.kind==='comparison' && !r.superseded);
   const originals=indexReviews(batchRows(book,'评论原文'));
   const cards=productCards(book);
-  const disputed=new Set();
-  const active=stored.map(row=>recheckStoredComparison(row,reviewRows,book,originals,cards,disputed));
+  const active=stored.map(row=>recheckStoredComparison(row,reviewRows,book,originals,cards));
   const corrected=new Set(active.filter((row,i)=>row!==stored[i]));
-  const affected=active.filter(r=>r.questionId && Object.hasOwn(answers,r.questionId));
+  const facts=new Map((book.sheets['本品资料'] || []).map(f=>[f.id,f]));
+  const replies=row=>(row.questionIds || [row.questionId]).filter(Boolean).map(id=>{
+    const fact=facts.get(id);
+    return {id,question:fact?.supplierQuestion || fact?.field || row.question || row.dimension,
+      answer:Object.hasOwn(answers,id) ? answers[id] : fact?.confirmed ? fact.value : ''};
+  });
+  const affected=active.filter(row=>!isPriceDimension(row.dimension) && replies(row).some(q=>Object.hasOwn(answers,q.id)));
   const updates=[...corrected].filter(row=>!affected.includes(row));
   const originalEvidence = row=>String(row.evidence || '').split(' · 用户确认：')[0];
-  for (const row of affected.filter(r=>!answers[r.questionId])) {
-    const fact=book.sheets['本品资料'].find(f=>f.id===row.questionId);
-    updates.push({...row,ownValue:'未提供',ownFactId:'',question:fact?.field || row.dimension,
-      scene:'',impact:'待补本品资料后核对',finding:'本品该项尚待确认',boundary:'缺少本品依据',evidence:originalEvidence(row)});
+  for (const row of affected.filter(r=>!replies(r).some(q=>q.answer))) {
+    updates.push({...row,ownValue:'未提供',ownFactId:'',ownFactIds:[],question:replies(row).map(q=>q.question).join('\n'),
+      scene:row.sceneEvidence?.length ? row.scene : '',impact:'待补本品资料后核对',finding:'本品该项尚待确认',boundary:'缺少本品依据',evidence:originalEvidence(row)});
   }
-  for(const group of chunks(affected.filter(r=>answers[r.questionId]),12)) {
-    const response=await ask('根据用户刚确认的本品资料更新相关维度。输出 JSON {updates:[{id,ownValue,impact,finding,scene,boundary}]}。逐行保留输入 id，继续核对原先买家体验和证据界限。'+
-      '结合原判断和新答案，核对双方能否在原场景替代、各适合谁及价差依据。用户答未知或竞品未披露时保留缺口。'+JSON.stringify(group.map(r=>({id:r.id,
+  for(const group of chunks(affected.filter(r=>replies(r).some(q=>q.answer)),8)) {
+    const response=await ask('根据用户刚确认的本品资料更新相关维度。输出 JSON {updates:[{id,ownValue,impact,finding,scene,boundary}]}。逐行保留输入 id，仅处理该行的场景和参数。'+
+      'ownValue 只填这个参数的答案，省去无关的其他功能。impact、finding、boundary 各用一句简短中文，写实际用法、双方差别和仍未知的条件。引用和样本数由程序保存，不在结论里重复原话或长篇解释价差。未答的问题保留缺口。'+JSON.stringify(group.map(r=>({id:r.id,
         dimension:r.dimension,competitor:r.competitor,competitorValue:r.competitorValue,peerQuote:r.peerQuote,
-        priceBand:r.priceBand,vocEvidence:r.vocEvidence,scene:r.scene,finding:r.finding,boundary:r.boundary,question:r.question,answer:answers[r.questionId]}))));
+        priceBand:r.priceBand,vocEvidence:r.vocEvidence,scene:r.scene,need:r.need,finding:r.finding,boundary:r.boundary,replies:replies(r)}))));
     assert(Array.isArray(response?.updates) && response.updates.length===group.length,'补充资料后的对比更新不完整。');
     for(const row of group) {
       const v=response.updates.find(u=>u.id===row.id);
       assert(v && clean(v.ownValue) && clean(v.finding) && clean(v.impact),'补充后的比较行缺少结论。');
-      updates.push({...row,ownValue:v.ownValue,impact:v.impact,finding:v.finding,scene:clean(v.scene) || row.scene,
-        boundary:clean(v.boundary),ownFactId:row.questionId,question:'',
-        evidence:[originalEvidence(row),'用户确认：'+answers[row.questionId]].filter(Boolean).join(' · ')});
+      const supplied=replies(row).filter(q=>q.answer);
+      updates.push({...row,ownValue:v.ownValue,impact:v.impact,finding:v.finding,scene:row.sceneEvidence?.length ? row.scene : clean(v.scene) || row.scene,
+        boundary:clean(v.boundary),ownFactId:supplied[0].id,ownFactIds:supplied.map(q=>q.id),
+        question:replies(row).filter(q=>!q.answer).map(q=>q.question).join('\n'),
+        evidence:[originalEvidence(row),'用户确认：'+supplied.map(q=>q.question+' '+q.answer).join(' / ')].filter(Boolean).join(' · ')});
     }
   }
-  const changed=new Map(updates.map(r=>[r.id,r]));
-  for (const card of cards) {
-    const same=r=>r.productIdentity ? r.productIdentity===card.identity : r.competitor===card.title && r.productId===card.productId;
-    if (!updates.some(same)) continue;
-    const related=active.filter(r=>same(r) && r.dimension!=='折后价').map(r=>changed.get(r.id) || r);
-    const prior=active.find(r=>same(r) && r.dimension==='折后价');
-    const basis={...prior?.pricingBasis,buyerChoice:'',hypotheses:(prior?.pricingBasis?.hypotheses || []).map(h=>({...h,sellerQuestion:''}))};
-    updates.push(priceRow(book,card,related,reviewRows,disputed.has(card.identity) ? {} : basis));
-  }
+  for (const row of stored.filter(r=>isPriceDimension(r.dimension))) updates.push({...row,superseded:true});
   return cleanComparisonLabels(book,{analysis:updates}).analysis;
 }

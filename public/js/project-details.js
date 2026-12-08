@@ -1,3 +1,5 @@
+import { sourceLink } from './buyer-link.js';
+
 const sheetSteps = new Map([
   ['本品资料', 0], ['蓝鲸候选', 1], ['官网竞品', 1], ['评论原文', 1], ['竞品分析', 1],
   ['关键词', 1], ['采集进度', 1], ['采集批次', 1], ['标题', 2], ['卖点提取', 3], ['五点', 4], ['详细描述', 5]
@@ -111,13 +113,9 @@ export function renderProductSections(panel, name, rows) {
       let start = 0;
       for (const match of item.matchAll(urlPattern)) {
         line.append(item.slice(start, match.index));
-        const a = document.createElement('a');
-        a.href = match[0];
-        a.textContent = a.hostname || match[0];
-        a.title = match[0];
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        line.append(a);
+        let label = match[0];
+        try { label = new URL(label).hostname; } catch { /* Keep the supplied text. */ }
+        line.append(sourceLink(match[0], label));
         start = match.index + match[0].length;
       }
       line.append(item.slice(start));

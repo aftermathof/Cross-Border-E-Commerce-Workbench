@@ -1,4 +1,5 @@
 import { measurementUnitPattern } from '../../../lib/listing-units.js';
+import { isMarketingModifier } from '../../../public/js/keyword-marketing.js';
 
 const fold = text => String(text || '').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().trim();
 const glue = /^(?:(?:a|o|os|as|de|do|da|del|el|la|com|con|para|en|em|y|e)\s+)+/u;
@@ -20,6 +21,9 @@ function assertions(fact) {
 
 function fragmentOf(item) {
   const term=fold(item.term);
+  // A market listing attests a phrase, but cannot attest this product's certification or grade.
+  if (!isMarketingModifier(term) && /\b(?:profissiona[li]s?|profesional(?:es)?|professionals?|everyday|daily|diario|cotidiano)\b/u.test(term) &&
+      /certifi|industria[l]|segur|safe|precis|exactitu|accuracy|waterproof|impermea|prote[cç]|garant|\d/u.test(term)) return term;
   if (item.origin==='组合拓展') {
     const anchor=fold(item.anchor);
     return anchor && term.includes(anchor) ? term.replace(anchor,' ').replace(/\s+/gu,' ').trim().replace(glue,'') : term;
@@ -42,7 +46,7 @@ function containsLiteral(assertion, phrase) {
 }
 
 export function checkModifier(item,facts,review) {
-  if (item.fit!=='可采用') return;
+  if (item.fit!=='可采用' || isMarketingModifier(item.term)) return;
   let fragment=fragmentOf(item);
   const cited=factsFor(item,facts);
   const statements=cited.flatMap(assertions);

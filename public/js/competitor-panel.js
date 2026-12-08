@@ -1,5 +1,9 @@
 import { isAmazonListing } from './listing-translation.js';
 import { confirmAction, dismissOutside } from './confirmation-dialog.js';
+import { archiveDisplayMessage, archiveStages, competitorBadge } from './review-receipt.js';
+import { recordedPrice } from './price-fields.js';
+import { uniqueGalleryImages } from './gallery-images.js';
+import { sourceLink } from './buyer-link.js';
 
 const node = (tag, text, className) => {
   const element = document.createElement(tag);
@@ -14,6 +18,11 @@ const translation = (row, field) => {
   return entry && JSON.stringify(entry.source) === JSON.stringify(row[field]) ? entry.text : undefined;
 };
 const imageDomains = ['mlstatic.com','media-amazon.com','ssl-images-amazon.com','images-amazon.com'];
+function productPhotos(row,amazon) {
+  const items=value=>Array.isArray(value) ? value : sequence(value);
+  return uniqueGalleryImages([...items(row.主图及轮播图),row.主图,row.图片链接,...(amazon ? [] : items(row.详情图))],
+    items(row.视频封面)).filter(url=>https(url,imageDomains));
+}
 function https(value, domains) {
   try {
     const url = new URL(value);
@@ -24,13 +33,14 @@ function https(value, domains) {
 function fullImage(url) {
   const parsed = new URL(url);
   if (parsed.hostname.endsWith('media-amazon.com') || parsed.hostname.endsWith('images-amazon.com')) {
-    parsed.pathname = parsed.pathname.replace(/^(\/images\/I\/[^/]+?)\._[^/]+_\.(jpg|jpeg|png|webp)$/iu,'$1.$2');
+    parsed.pathname = parsed.pathname.replace(/(\/images\/I\/[^/]+?)\._[^/]+_\.(jpg|jpeg|png|webp)$/iu,'$1.$2');
   }
   return parsed.href;
 }
 
-function productImage(source, label) {
-  const url = https(source,imageDomains);
+function productImage(source, label, local = false) {
+  const url = local && typeof source === 'string' && source.startsWith('/') &&
+    new URL(source,location.href).origin === location.origin ? new URL(source,location.href).href : https(source,imageDomains);
   if (!url) return node('span','未采到图片','competitor-image-empty');
   const img = node('img');
   img.alt = label;
@@ -40,32 +50,58 @@ function productImage(source, label) {
     if (img.src !== url) img.src = url;
     else img.replaceWith(node('span','图片读取失败','competitor-image-empty'));
   });
-  img.src = fullImage(url);
+  img.src = local ? url : fullImage(url);
   return img;
 }
 
-function openPhoto(source, label, opener) {
+export function openPhoto(source, label, opener, {local, separateWindow}) {
   const viewer = node('dialog',null,'competitor-photo-viewer');
   viewer.setAttribute('aria-label',label);
   const close = node('button','关闭大图','button');
   close.type = 'button';
   close.onclick = () => viewer.close();
-  viewer.append(close,productImage(source,label));
-  opener.closest('dialog').append(viewer);
-  viewer.addEventListener('close',() => { viewer.remove(); opener.focus(); },{once:true});
+  if (separateWindow) {
+    const toolbar = node('div',null,'actions photo-viewer-actions');
+    const external = node('a','独立窗口查看','button');
+    external.href = source;
+    external.target = '_blank';
+    external.rel = 'noopener noreferrer';
+    external.onclick = event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      window.open(external.href, '_blank', 'popup,width=960,height=900,noopener,noreferrer');
+    };
+    toolbar.append(external, close);
+    viewer.append(toolbar);
+  } else viewer.append(close);
+  viewer.append(productImage(source,label,local));
+  (opener.closest('dialog') || opener.closest('#content') || document.body).append(viewer);
+  viewer.addEventListener('close',() => { viewer.remove(); if (opener.isConnected) opener.focus(); },{once:true});
   dismissOutside(viewer);
   viewer.showModal();
   close.focus();
+  return viewer;
+}
+
+export function photoButton(source, label, {local = false, separateWindow = false} = {}) {
+  const button = node('button',null,'competitor-photo');
+  button.type = 'button';
+  button.setAttribute('aria-label','放大查看' + label);
+  button.append(productImage(source,label,local));
+  button.onclick = () => openPhoto(source,label,button,{local,separateWindow});
+  return button;
 }
 
 function price(row) {
-  const value = Number(row.折后价);
+  const value = recordedPrice(row);
   if (value > 0 && row.币种 && (row.价格核对状态 === '已核实' || !row.价格核对状态 &&
       ['美客多','Amazon'].includes(row.平台))) return value + ' ' + row.币种;
-  return '折后价待核实';
+  return '价格待核实';
 }
 
-function showCompetitor(dialog, row, opener) {
+function showCompetitor(dialog, row, getOpener, addButton) {
+  const wasOpen = dialog.open;
+  const scrollTop = dialog.querySelector('.competitor-dialog-body')?.scrollTop || 0;
   const amazon = isAmazonListing(row);
   const title = row.标题 || '商品标题待补采';
   const titleNode = node('h2',title);
@@ -76,33 +112,29 @@ function showCompetitor(dialog, row, opener) {
   close.onclick = () => dialog.close();
   const headline = node('div');
   headline.append(titleNode, node('p',translation(row,'标题') || (row.标题 ? '中文待翻译' : '')));
+  addButton(headline,'title');
   const body = node('div',null,'competitor-dialog-body');
+  const inventoryNotice = node('p',null,'competitor-detail-inventory');
+  inventoryNotice.setAttribute('role','status');
   top.append(close);
-  body.append(headline);
+  body.append(inventoryNotice,headline);
   dialog.replaceChildren(top,body);
   const section = (label, ...items) => {
     const area = node('section',null,'competitor-detail-section');
     area.append(node('h3',label),...items);
     body.append(area);
+    return area;
   };
   const summary = node('div',null,'competitor-price-summary');
   summary.append(node('span',row.平台 || row.站点),node('strong',price(row)));
   body.append(summary);
   const media = node('div',null,'competitor-gallery');
-  const seen = new Set();
-  for (const image of [...sequence(row.主图及轮播图),row.主图,row.图片链接,...(amazon ? [] : sequence(row.详情图))]) {
-    const url = https(image,imageDomains);
-    if (!url || seen.has(fullImage(url))) continue;
-    seen.add(fullImage(url));
-    const label = '商品图片 ' + seen.size;
-    const button = node('button',null,'competitor-photo');
-    button.type = 'button';
-    button.setAttribute('aria-label','放大查看' + label);
-    button.append(productImage(url,label));
-    button.onclick = () => openPhoto(url,label,button);
-    media.append(button);
+  const images = productPhotos(row,amazon);
+  for (const [index,url] of images.entries()) {
+    const label = '商品图片 ' + (index + 1);
+    media.append(photoButton(url,label));
   }
-  section('商品图片',seen.size ? media : node('p','未采到商品图片'));
+  section('商品图片',images.length ? media : node('p','未采到商品图片'));
   const points = sequence(row.页面要点);
   const translated = sequence(translation(row,'页面要点'));
   const bullets = node('ol',null,'competitor-bullets');
@@ -112,7 +144,7 @@ function showCompetitor(dialog, row, opener) {
     bullets.append(item);
   }
   const gaps = row.详情覆盖 && typeof row.详情覆盖 === 'object' ? row.详情覆盖 : {};
-  section('五点描述／页面要点', points.length ? bullets : node('p',gaps.bullets || '未采到页面要点'));
+  addButton(section('五点描述／页面要点', points.length ? bullets : node('p',gaps.bullets || '未采到页面要点')),'bullets');
   if (!amazon) {
     const columns = node('div',null,'competitor-description-pair');
     for (const [language,paragraph] of [['原文',row.详细描述 || gaps.description || '未采到详细描述'],['中文',translation(row,'详细描述') || '暂无中文译文']]) {
@@ -120,44 +152,37 @@ function showCompetitor(dialog, row, opener) {
       column.append(node('h4',language),node('p',paragraph,'competitor-description'));
       columns.append(column);
     }
-    section('详细描述',columns);
+    addButton(section('详细描述',columns),'description');
   }
   const source = https(row.链接,['mercadolivre.com.br','mercadolibre.com.mx','amazon.com']);
-  const link = source ? node('a','打开商品来源') : node('p','来源链接待核实');
-  if (source) {link.href=source;link.target='_blank';link.rel='noopener noreferrer';}
+  const link = source ? sourceLink(source,'打开商品来源') : node('p','来源链接待核实');
   const footer = node('footer',null,'competitor-source');
   footer.append(link);
   body.append(footer);
-  dialog.addEventListener('close',() => opener.focus(), {once:true});
-  dialog.showModal();
-  close.focus();
+  dialog.onclose = () => getOpener()?.focus();
+  if (wasOpen) body.scrollTop = scrollTop;
+  else {
+    dialog.showModal();
+    close.focus();
+  }
 }
 
-function confirmArchive(row, action, opener) {
-  const questions = {出库:'将这款竞品从当前品类案例库移除？',入库:'将这款竞品保存到当前品类案例库？',
-    更新入库:'用当前项目已保存的竞品快照覆盖品类库中的原商品页？'};
+const stageCopy = (row,stage) => ({title:row.标题,bullets:sequence(row.页面要点).join('\n'),description:row.详细描述}[stage] || '').trim();
+
+function confirmArchive(row, action, opener, stage) {
+  const question = action === '入库' ? '将这款竞品的'+archiveStages[stage]+'原文保存到当前品类案例库？' :
+    '将这款竞品的'+archiveStages[stage]+'从当前品类案例库移除？';
   const details = [];
-  if (action === '更新入库') {
-    details.push(node('p',[row.平台,row.商品ID || row.ASIN,price(row),row.采集时间].filter(Boolean).join(' · ')));
-    const url = https(row.链接,['mercadolivre.com.br','mercadolibre.com.mx','amazon.com']);
-    if (url) {
-      const link = node('a','查看商品来源');
-      link.href = url;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      details.push(link);
-    }
+  if (action === '入库') {
     const copy = node('details');
-    const points = sequence(row.页面要点);
-    copy.append(node('summary','查看将写入的原文'),node('p',points.join('\n') || '未采到页面要点','competitor-description'));
-    if (!isAmazonListing(row)) copy.append(node('p',row.详细描述 || '未采到详细描述','competitor-description'));
+    copy.append(node('summary','查看将写入的原文'),node('p',stageCopy(row,stage),'competitor-description'));
     details.push(copy);
   }
-  return confirmAction({action, question:questions[action], subject:row.标题 || '商品标题待补采',
+  return confirmAction({action, question, subject:row.标题 || '商品标题待补采',
     getOpener:() => opener, details});
 }
 
-export async function renderCompetitors(parent, {load,archive,remove}) {
+export async function renderCompetitors(parent, {load,archive}) {
   const area = node('section',null,'panel competitor-panel');
   const status = node('p','正在读取已保存的竞品','competitor-notice');
   status.setAttribute('role','status');
@@ -173,74 +198,115 @@ export async function renderCompetitors(parent, {load,archive,remove}) {
   area.append(header,status,list,dialog);
   parent.append(area);
   let running = false;
+  let inventory, selectedId;
+  const openers = new Map();
+  const chosen = () => inventory?.entries.find(entry => entry.row.id === selectedId);
+
+  function updateButtons() {
+    const entry = chosen();
+    const notice = dialog.querySelector('.competitor-detail-inventory');
+    if (notice) {
+      notice.hidden = !inventory?.inventoryError;
+      notice.textContent = inventory?.inventoryError ? '品类库状态待核实 · '+archiveDisplayMessage(inventory.inventoryError,true) : '';
+    }
+    for (const button of dialog.querySelectorAll('[data-archive-stage]')) {
+      const stage = button.dataset.archiveStage;
+      const stored = entry?.archived!==false && entry?.archivedStages?.includes(stage);
+      const own = stored && entry?.ownStages?.includes(stage);
+      button.textContent = stored ? '出库' : '入库';
+      button.title = own ? '本品已确认的原文保存在本品入库记录中' : !stored && !stageCopy(entry?.row || {},stage) ? '未采到该栏目原文' : '';
+      button.disabled = running || refresh.disabled || !entry || Boolean(inventory?.inventoryError) || own ||
+        (!stored && (!entry.available || !stageCopy(entry.row,stage)));
+    }
+  }
+
+  function addButton(section,stage) {
+    const controls = node('div',null,'competitor-section-actions');
+    const notice = node('span');
+    notice.setAttribute('role','status');
+    const button = node('button',null,'button competitor-archive');
+    button.type = 'button';
+    button.dataset.archiveStage = stage;
+    button.onclick = async () => {
+      const entry = chosen();
+      if (running || refresh.disabled || !entry) return;
+      const removing = entry.archived!==false && entry.archivedStages?.includes(stage);
+      const label = removing ? '出库' : '入库';
+      if (!await confirmArchive(entry.row,label,button,stage) || !dialog.open || !button.isConnected || running) return;
+      running = true;
+      updateButtons();
+      button.setAttribute('aria-busy','true');
+      notice.textContent = '正在'+label+'…';
+      let message;
+      try {
+        const done = await archive({rowId:entry.row.id,batch:inventory.batch,expectedRevision:inventory.revision,stage,
+          operation:removing ? 'remove' : 'archive',confirmed:true});
+        if (!done) message = '操作未完成，请核对项目状态。';
+      } catch (error) {
+        message = error.message;
+      } finally {
+        await reload();
+        running = false;
+        button.removeAttribute('aria-busy');
+        updateButtons();
+        notice.textContent = archiveDisplayMessage(message || inventory?.inventoryError,true);
+        if (button.isConnected && dialog.open) button.focus();
+      }
+    };
+    controls.append(notice,button);
+    section.append(controls);
+  }
   async function reload() {
     if (refresh.disabled) return;
+    const previousRow = chosen()?.row;
     refresh.disabled = true;
+    updateButtons();
     status.textContent = '正在读取已保存的竞品';
     try {
       const result = await load();
       if (!area.isConnected) return;
-      status.textContent = [result.inventoryError && '品类库状态暂不可用 · ' + result.inventoryError,
-        result.workbookError && 'Excel 入库状态尚未同步 · ' + result.workbookError,
+      inventory = result;
+      status.textContent = [result.inventoryError && '品类库状态暂不可用 · ' + archiveDisplayMessage(result.inventoryError,true),
+        result.workbookError && 'Excel 入库状态尚未同步 · ' + archiveDisplayMessage(result.workbookError,true),
         !result.entries.length && '暂无已保存的竞品'].filter(Boolean).join('。');
+      const focusedId = [...openers].find(([,opener]) => opener === document.activeElement)?.[0];
       list.replaceChildren();
+      openers.clear();
       for (const entry of result.entries.toSorted((a,b)=>Number(isAmazonListing(a.row))-Number(isAmazonListing(b.row)))) {
-        const {row,archived,available} = entry;
+        const {row} = entry;
         const card = node('article',null,'competitor-card');
         const opener = node('button',null,'competitor-open');
         opener.type = 'button';
         const title = row.标题 || '商品标题待补采';
-        const gallery = sequence(row.主图及轮播图);
+        const gallery = productPhotos(row,isAmazonListing(row));
         const identity = node('span',null,'competitor-title-group');
         identity.append(node('strong',title,'competitor-title'),
           node('span',translation(row,'标题') || (row.标题 ? '中文待翻译' : ''),'competitor-translation'));
-        opener.append(productImage(gallery[0] || row.主图 || row.图片链接,'商品主图'),identity,node('span',price(row),'competitor-price'));
-        opener.onclick = () => showCompetitor(dialog,row,opener);
-        const actions = node('div',null,'competitor-archive-actions');
-        if (entry.reused) actions.append(node('span',entry.status,'competitor-library-status'));
-        const labels = entry.reused ? (archived ? ['出库'] : []) :
-          archived ? ['更新入库','出库'] : [available ? '入库' : '待补详情'];
-        for (const label of labels) {
-          const removing = label === '出库';
-          const button = node('button',label,'button competitor-archive');
-          button.type = 'button';
-          button.disabled = (!removing && !available) || Boolean(result.inventoryError);
-          button.setAttribute('aria-label',label + ' · ' + title);
-          if (!available && !removing) button.title = '缺少可核实的商品身份、来源链接或官网详情';
-          button.onclick = async () => {
-            if (running || refresh.disabled) return;
-            if (!await confirmArchive(row,label,button) || !button.isConnected || running || refresh.disabled) return;
-            running = true;
-            refresh.disabled = true;
-            button.disabled = true;
-            button.textContent = label + '中';
-            button.setAttribute('aria-busy','true');
-            let done;
-            try {
-              done = removing ? await remove(entry.id) : await archive({rowId:row.id,batch:result.batch,expectedRevision:result.revision});
-              if (done?.revision != null) result.revision = done.revision;
-            } catch (error) {
-              status.textContent = '资源库更新失败 · ' + error.message;
-            } finally {
-              button.textContent = label;
-              button.removeAttribute('aria-busy');
-              button.disabled = false;
-              running = false;
-              refresh.disabled = false;
-            }
-            if (done) await reload();
-          };
-          actions.append(button);
-        }
-        card.append(opener,actions);
+        opener.append(productImage(gallery[0],'商品主图'),identity,node('span',price(row),'competitor-price'));
+        openers.set(row.id,opener);
+        opener.onclick = () => {
+          selectedId = row.id;
+          showCompetitor(dialog,row,() => openers.get(row.id),addButton);
+          updateButtons();
+          if (!running) void reload();
+        };
+        card.append(opener);
+        const badge=competitorBadge(entry,isAmazonListing(row) ? 'amazon-us' : 'mercadolibre');
+        if (badge) card.append(node('span',badge,'competitor-library-status'));
         list.append(card);
       }
+      if (dialog.open && !chosen()) dialog.close();
+      else if (dialog.open && JSON.stringify(previousRow) !== JSON.stringify(chosen().row)) {
+        showCompetitor(dialog,chosen().row,() => openers.get(selectedId),addButton);
+      } else if (!dialog.open && focusedId) openers.get(focusedId)?.focus({preventScroll:true});
     } catch (error) {
-      status.textContent = '竞品读取失败 · ' + error.message;
+      inventory = {...inventory,inventoryError:error.message};
+      status.textContent = '竞品读取失败 · ' + archiveDisplayMessage(error.message,true);
     } finally {
       refresh.disabled = false;
+      updateButtons();
     }
   }
-  refresh.onclick = reload;
+  refresh.onclick = () => { if (!running) return reload(); };
   await reload();
 }

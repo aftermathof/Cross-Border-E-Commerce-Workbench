@@ -70,18 +70,14 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
   let resumeReview;
   const reviewGate = new Promise(resolve => { resumeReview = resolve; });
   let failReview = true;
-  const reviewCases = (op, payload) => {
-    if (failReview && op === 'ruleList') throw Error('无法读取品类写作规则');
-    return cases(op, payload);
-  };
   const server = createWorkbenchApp({root,openLocal:async path=>opened.push(path),run:async (req, controls) => {
     const dir = await mkdtemp(join(temp,'job-'));
     controls.attach(dir);
     requests.push(req);
-    return execute(req, dir, {cases:reviewCases, ask:async prompt => {
+    return execute(req, dir, {cases, ask:async prompt => {
       await reviewGate;
       if (failReview && prompt.includes('独立复盘这个已入库本品的标题')) throw Error('模型响应超时');
-      return {rules:[],changes:[],suggestions:[],gaps:[]};
+      return {changes:[],suggestions:[],gaps:[]};
     }});
   }}).listen(0,'127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
@@ -96,19 +92,20 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
   await page.goto(projectUrl);
   const button = name => page.getByRole('button',{name,exact:true});
   const panel = page.locator('section').filter({has:page.getByRole('heading',{name:'本品入库',exact:true})});
-  const notice = page.locator('.panel + .own-archive-notice');
-  const savedLabel = notice.getByText('本项目曾将此稿入库', {exact:true});
+  const notice = panel.locator('.own-archive-notice');
+  const detailFor = name => panel.locator('dd').filter({has:button(name+'入库')});
+  const savedLabel = detailFor('标题').getByText('本版已入库', {exact:true});
   await panel.waitFor();
   assert.equal(await notice.count(),0);
-  assert.deepEqual(await panel.locator('dt').allTextContents(), ['品类','价格','标题','五点描述','详细描述','商品链接（可选）']);
+  assert.deepEqual(await panel.locator('dt').allTextContents(), ['品类','价格','商品链接（可选）','标题','五点描述','详细描述']);
   assert.match(await panel.locator('dd').nth(0).innerText(), /MLB5412/);
   assert.equal(await panel.locator('dd').nth(1).innerText(), '189 BRL');
-  assert.equal(await panel.locator('dd').nth(2).innerText(), exampleTitle.text);
-  assert.deepEqual(await panel.locator('dd').nth(3).locator('li').allTextContents(), examplePoints.text.split('\n'));
-  assert.equal(await panel.locator('dd').nth(4).textContent(), description);
+  assert.equal(await detailFor('标题').locator('p').textContent(), exampleTitle.text);
+  assert.deepEqual(await detailFor('五点描述').locator('li').allTextContents(), examplePoints.text.split('\n'));
+  assert.equal(await detailFor('详细描述').locator('p').textContent(), description);
   assert.equal(await panel.locator('input, textarea, select, [contenteditable=true]').count(), 1);
   assert.equal(await panel.locator('pre, code, details').count(), 0);
-  assert.equal(await panel.getByRole('button').count(), 1);
+  assert.deepEqual(await panel.getByRole('button').allTextContents(), ['标题入库','五点描述入库','详细描述入库']);
   assert.equal(await page.getByText(/旧本品预览/).count(), 0);
   const link = panel.getByLabel('商品链接（可选）');
   assert.equal(await link.inputValue(), originalUrl);
@@ -117,31 +114,27 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
   assert.ok(stepBoxes.length === 7 && stepBoxes.every(item => item.width > 0 && item.x >= 0 && item.right <= 375));
   await page.setViewportSize({width:1280,height:800});
   await link.fill('https://example.org/MLB12345678');
-  await button('确认本品入库').click();
+  await button('标题入库').click();
   await page.locator('#status').filter({hasText:/链接|站点/}).waitFor();
   assert.equal(await link.inputValue(), 'https://example.org/MLB12345678');
   await link.clear();
-  await button('确认本品入库').click();
+  await button('标题入库').click();
   try {
-    const saved = page.locator('#status').filter({hasText:'本品已入库。后台正在复盘'});
+    const saved = page.locator('#status').filter({hasText:'标题已入库。后台正在复盘'});
     await saved.waitFor({timeout:8000});
     await page.reload();
     await saved.waitFor();
     await savedLabel.waitFor();
-    await notice.getByText('再次确认入库会用上方定稿更新品类库中的商品页。', {exact:true}).waitFor();
-    assert.deepEqual(await notice.locator('p').evaluateAll(lines => lines.map(p => getComputedStyle(p).color)),
-      ['rgb(0, 47, 167)','rgb(0, 47, 167)']);
+    assert.equal(await notice.count(),1);
     assert.equal(await button('打开品类资源库').isEnabled(),true);
-    assert.equal(await button('确认本品入库').isDisabled(),true);
+    assert.equal(await button('标题入库').isDisabled(),true);
   } finally { resumeReview(); }
-  await page.getByText('本品已入库。',{exact:true}).waitFor();
+  await page.getByText('标题已入库。',{exact:true}).waitFor();
   await panel.getByText('标题复盘失败：模型响应超时', {exact:true}).waitFor();
-  await panel.getByText('品类复盘失败：无法读取品类写作规则', {exact:true}).waitFor();
   await page.reload();
   await panel.getByText('标题复盘失败：模型响应超时', {exact:true}).waitFor();
-  await panel.getByText('品类复盘失败：无法读取品类写作规则', {exact:true}).waitFor();
   failReview = false;
-  assert.deepEqual(requests.at(-1).data,{expectedRevision:confirmedBook.revision,confirmed:true,url:''});
+  assert.deepEqual(requests.at(-1).data,{stage:'title',expectedRevision:confirmedBook.revision,confirmed:true,url:''});
   await button('重试复盘').click();
   await page.getByText('复盘已完成。',{exact:true}).waitFor();
   assert.equal(requests.at(-1).action,'caseReviewOwn');
@@ -151,6 +144,10 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
   assert.equal(await panel.getByText(/复盘失败/).count(), 0);
   const stored = (await readProject(book.file)).sheets.案例引用.filter(row => row.kind === 'own' && row.status === '已入库');
   assert.ok(stored.length);
+  assert.deepEqual(stored.map(row => row.stage),['title']);
+  assert.equal(stored[0].finalListing.bullets,undefined);
+  assert.equal(stored[0].finalListing.description,undefined);
+  assert.deepEqual((await readProject(book.file)).sheets.本品复盘.map(row => row.stage),['title']);
   const workbookPath = stored.at(-1).workbookPath;
   assert.equal(await page.getByText('管理品类库',{exact:true}).count(),0);
   for (const [label, endpoint] of [
@@ -180,8 +177,8 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
   assert.equal(await link.inputValue(), '');
   await link.fill(originalUrl);
   assert.equal(await savedLabel.isVisible(), false);
-  await button('确认本品入库').click();
-  await page.getByText('本品入库记录已更新。',{exact:true}).waitFor();
+  await button('标题入库').click();
+  await page.getByText('标题入库记录已更新。',{exact:true}).waitFor();
   const updated = (await readProject(book.file)).sheets.案例引用.filter(row => row.kind === 'own' && row.status === '已入库');
   assert.equal(updated.length, 1);
   assert.equal(updated[0].sheet, stored.at(-1).sheet);
@@ -192,10 +189,16 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
   assert.equal(await link.inputValue(), originalUrl);
   await button('← 返回上一步').click();
   assert.equal(await panel.count(),0);
-  assert.equal(await button('确认本品入库').count(),0);
+  assert.equal(await button('标题入库').count(),0);
   for (let i=0; i<4; i++) await button('← 返回上一步').click();
+  const progress = page.locator('.collection-progress');
+  const competitorPanel = page.locator('.competitor-panel');
+  assert.ok(await progress.evaluate(node => node.parentElement.firstElementChild === node));
+  assert.ok(await competitorPanel.evaluate(node => node.previousElementSibling.classList.contains('collection-progress')));
   await page.getByText('采集进度', {exact:true}).click();
-  await page.getByText(/测试来源暂停/).waitFor();
+  await progress.getByText('Amazon 美国站 · 未完成', {exact:true}).waitFor();
+  assert.equal(await progress.locator('p').count(),9);
+  assert.ok((await progress.locator('p').allTextContents()).every(row=>/^[^·]+ · (已完成|未完成)$/.test(row)));
   assert.equal(await page.getByRole('button',{name:/补采|重采|用现有结果继续|继续调研/}).count(),0);
   for (let i=0; i<5; i++) await button('下一步 →').click();
   await panel.waitFor();
@@ -212,23 +215,32 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
       stages:Object.fromEntries(Object.keys(current.stages).map(key => [key,{status:'confirmed'}]))});
     await page.reload();
     await panel.waitFor();
-    const displayed = panel.locator('dd').nth({title:2,points:3,description:4}[stage]);
+    const name = {title:'标题',points:'五点描述',description:'详细描述'}[stage];
+    const displayed = detailFor(name);
     if (stage === 'points') assert.deepEqual(await displayed.locator('li').allTextContents(), revised.split('\n'));
-    else assert.equal(await displayed.textContent(), revised);
-    assert.equal(await savedLabel.isVisible(), false);
+    else assert.equal(await displayed.locator('p').textContent(), revised);
+    const savedStage = displayed.getByText('本版已入库',{exact:true});
+    assert.equal(await savedStage.isVisible(), false);
     assert.deepEqual((await cases('list', category)).cases[0][field], previous[field]);
-    await button('确认本品入库').click();
-    await page.getByText('本品入库记录已更新。',{exact:true}).waitFor();
-    await savedLabel.waitFor();
+    await button(name+'入库').click();
+    await page.getByText(name+'入库记录已更新。',{exact:true}).waitFor();
+    await savedStage.waitFor();
+    const noticeBox = await savedStage.boundingBox();
+    const buttonBox = await button(name+'入库').boundingBox();
+    const detailBox = await displayed.boundingBox();
+    assert.ok(noticeBox.x + noticeBox.width <= buttonBox.x);
+    assert.ok(Math.abs(detailBox.x + detailBox.width - buttonBox.x - buttonBox.width) <= 1);
     const {cases:archived} = await cases('list', category);
     assert.equal(archived.length, 1);
     assert.equal(archived[0].id, previous.id);
     assert.deepEqual(archived[0][field], stage === 'points' ? revised.split('\n') : revised);
+    for (const other of ['title','bullets','description'].filter(key => key !== field))
+      assert.deepEqual(archived[0][other],previous[other]);
   }
   // A previously archived case cannot unlock a newer title awaiting confirmation.
   const latest = await readProject(book.file);
   await commitProject(book.file,{expectedRevision:latest.revision,stages:{title:{status:'review'}}});
-  await button('确认本品入库').click();
+  await button('标题入库').click();
   await page.getByRole('heading',{name:'详细描述 · 已确认'}).waitFor();
   assert.equal(await button('下一步 →').count(),0);
   await page.reload();

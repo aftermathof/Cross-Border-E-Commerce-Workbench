@@ -3,6 +3,19 @@ import assert from 'node:assert/strict';
 import { exampleTitle, examplePoints, exampleDescription } from './fixtures/listing-material.js';
 import { archivedChanges, reviewOwnListing } from '../skills/case-library/category-review.js';
 
+test('入库建议保留适用条件，大段复盘单独压成短句，改稿和证据缺口保持原文', async () => {
+  const responses = [
+    {suggestions:['本品的配件写在标题里。'.repeat(9)],gaps:['缺少套装清单']},
+    {suggestions:['• 仅在套装随附支架时写入标题。\n• 未确认的配件留空。']}
+  ];
+  const [row] = await reviewOwnListing({book:{id:'p',sheets:{}},snapshot:{id:'own',versionId:'v1',title:'标题'},
+    requestedStage:'title',ask:async () => responses.shift(),save:async () => {}});
+  assert.equal(row.status,'done');
+  assert.deepEqual(row.suggestions,['仅在套装随附支架时写入标题。','未确认的配件留空。']);
+  assert.equal(row.gaps[0],'缺少套装清单');
+  assert.deepEqual(row.changes,[]);
+});
+
 test('无快照旧回执遇到不同入库版本时，保存该栏缺口，保留正式库原文', async () => {
   const {runCaseWorkflow} = await import('../skills/workflow/case-actions.js');
   const record = {id:'older',caseId:'own',kind:'own',ownVersion:'first',status:'已入库'};

@@ -1,6 +1,8 @@
 import { listingFacts, verifySpecifications } from '../../lib/listing-specifications.js';
 import { sellingConfirmationFacts } from '../selling-point-candidates/scripts/extract.js';
+import { verifiedTitleKeywordFacts } from '../keyword-research/scripts/terms.js';
 import { validateTitle } from '../title-generation/engine.js';
+import { identifierTerms } from '../../public/js/listing-identifiers.js';
 import { evaluate as validatePoints } from '../five-point-writing/scripts/validate.js';
 import { evaluate as validateDetails } from '../detailed-description/scripts/validate.js';
 
@@ -10,12 +12,16 @@ export function validateStoredCopy(book, stage, row) {
   const sheet = {title:'标题',points:'五点',description:'详细描述'}[stage];
   const version = book.sheets.版本记录?.findLast(event => event.reference === sheet + ':current' &&
     event.after?.text === row.text && event.after?.zh === row.zh && event.after?.version === row.version);
-  const legacy = !version || !['外部 Excel','Codex CLI · 文案生成','Codex CLI · 文案优化'].includes(version.source);
+  const legacy = !version || version.source !== '外部 Excel' && !/^(?:Codex CLI|Antigravity CLI|本机模型) · 文案(?:生成|优化)$/u.test(version.source);
   const material = {market, facts, product:book.project, preserveUnits:true, checkTranslation:true, allowUnrecordedDimension:legacy};
+  if (stage==='title' || stage==='points') material.identifiers = identifierTerms(book);
   if (stage === 'title') {
-    const title = validateTitle(row,book.project.categoryName,facts,market);
+    facts.push(...verifiedTitleKeywordFacts((book.sheets.关键词 || []).filter(row=>row.batch === book.project.batch)));
+    const title = validateTitle(row,book.project.categoryName,facts,market,material.identifiers);
     if (/[\r\n]/u.test(row.text)) throw Error('请用单行标题并核对最终字符数。');
-    verifySpecifications(title,material);
+    // The matching saved version distinguishes an accepted draft from later Excel edits.
+    const fromConfirmedKeywords = version?.after?.generatedFrom === 'keywords' && version.source !== '外部 Excel';
+    if (!fromConfirmedKeywords) verifySpecifications(title,material);
     return title;
   }
   facts.push(...sellingConfirmationFacts((book.sheets.卖点提取 || []).filter(r=>r.batch === book.project.batch && !r.superseded)));
