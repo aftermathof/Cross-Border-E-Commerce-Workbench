@@ -4,7 +4,7 @@ import {
   sellingProductFacts, bindManualSellingEvidence, prepareSellingCandidates as extract,
   selectedSellingCandidates, confirmSellingCandidates, sellingConfirmationFacts
 } from '../skills/selling-point-candidates/scripts/extract.js';
-import { sceneComparisons } from '../skills/wo-mercado-workbench/writing-input.js';
+import { sceneComparisons } from '../skills/wo-mercado-workbench/scripts/writing-input.js';
 import { sellingCopyText } from '../public/js/selling-selection.js';
 
 const own = Array.from({ length: 9 }, (_, i) => ({
@@ -245,6 +245,62 @@ test('手写方向在确认时绑定本品原句，缺证据逐条提示，已�
   assert.deepEqual(sellingConfirmationFacts(bound),[]);
   assert.equal(await bindManualSellingEvidence(bound,facts,()=>{throw Error('已经核验的卖点不应再询问');}),bound);
   assert.deepEqual(selectedSellingCandidates(bound,[{...facts[0],value:'滤网不可拆。'}]),[]);
+});
+
+test('初次和显式重提逐字读取全部竞品适用栏目，前批已有二十项仍纳入末批的新需求',async()=>{
+  const current=structuredClone(book);
+  const n=8;
+  const tail='End of the final section: release the stand with one hand.';
+  const standFact={id:'stand',field:'支架释放方式',value:'单手可松开支架，另一只手可以扶稳物品。',confirmed:true};
+  current.sheets.本品资料.push(standFact);
+  const peers=Array.from({length:n},(_,i)=>({
+    id:'peer'+i,batch:'b',平台:'美客多',标题:'商品'+i,
+    页面要点:['商品'+i+'的第一点','商品'+i+'的第二点'],
+    详细描述:('Descrição '+i+' 😀.\n').repeat(i===0 ? 1700 : 240).trimEnd()
+  }));
+  peers.push({id:'end',batch:'b',平台:'Amazon',页面要点:['Last model',tail],详细描述:'Amazon 排除的详情'});
+  current.sheets.官网竞品=[...peers,{...peers[0],id:'old',batch:'old'},{...peers[1],id:'withdrawn',superseded:true}];
+  const expected=new Map(peers.flatMap(row=>[
+    [row.id+'/页面要点',row.页面要点.join('\n')],
+    ...(row.平台==='美客多' ? [[row.id+'/Descrição',row.详细描述]] : [])
+  ]));
+  let seen, batches, ranked;
+  const lastClaim={...raw(0),point:'单手可松开支架',themeKey:'单手操作',feature:'单手松开支架',
+    benefit:'另一只手可扶稳物品',factIds:[standFact.id],factQuotes:[{factId:standFact.id,quote:standFact.value}]};
+  const ask=async(prompt,phase)=>{
+    const input=JSON.parse(prompt.split('\n').at(-1));
+    if (phase==='正在核验候选卖点的本品依据') return {supported:input.map(c=>c.number)};
+    if (phase==='正在综合各批候选卖点') {
+      assert.equal(input.length,21);
+      ranked=true;
+      return {groups:[...input.filter(c=>c.point===lastClaim.point),...input.filter(c=>c.point!==lastClaim.point)].map(c=>[c.number])};
+    }
+    assert.match(prompt,/提取本批卖点候选/u);
+    if (!input.alreadyCovered.length) {
+      batches++;
+      for (const part of input.peerPassages) {
+        const id=part.sourceId+'/'+part.section;
+        seen.set(id,(seen.get(id) || '')+part.excerpt);
+      }
+    }
+    if (input.peerPassages.some(p=>p.sourceId==='peer0' && p.section==='页面要点')) {
+      const start=input.alreadyCovered.length;
+      return {hasMore:start<15,candidates:Array.from({length:5},(_,i)=>({
+        ...raw(start+i),factIds:['f0'],factQuotes:raw(0).factQuotes
+      }))};
+    }
+    return {candidates:input.peerPassages.some(p=>p.excerpt.includes(tail)) ? [lastClaim] : []};
+  };
+  for (const force of [false,true]) {
+    seen=new Map(); batches=0; ranked=false;
+    const result=await extract(current,ask,{force});
+    assert.ok(batches>1 && ranked);
+    assert.deepEqual(seen,expected);
+    assert.equal(result.rows.length,20);
+    assert.equal(result.rows[0].point,lastClaim.point);
+    current.project.sellingContext=result.signature;
+    current.sheets.卖点提取=result.rows;
+  }
 });
 
 test('卖点只继承同批用户核实且仍勾选的原词与释义', () => {

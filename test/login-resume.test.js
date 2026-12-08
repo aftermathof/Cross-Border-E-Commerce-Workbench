@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { launchEgoTestBrowser } from './fixtures/ego-browser.js';
 import { navigate, onVerification } from '../lib/browser.js';
-import { collectMarketplace } from '../skills/keyword-research/mercadolibre.js';
+import { collectMarketplace } from '../skills/keyword-research/scripts/mercadolibre.js';
 
 test('搜索提交后出现巴西真人验证时保留当前页，立即报告验证状态', {timeout:15000,skip:process.env.WORKBENCH_EGO_TEST !== '1'},async () => {
   const browser = await launchEgoTestBrowser();

@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { antigravityArtifact } from '../skills/image-generation/antigravity.js';
-import { createImageRunner } from '../skills/image-generation/providers.js';
+import { antigravityArtifact } from '../skills/image-generation/scripts/antigravity.js';
+import { createImageRunner } from '../skills/image-generation/scripts/providers.js';
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(),'wb-agy-receipt-'));

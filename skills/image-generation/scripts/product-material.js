@@ -1,5 +1,5 @@
-import { userSpecifications } from '../../lib/listing-specifications.js';
-import { selectedSellingCandidates, sellingProductFacts } from '../selling-point-candidates/scripts/extract.js';
+import { userSpecifications } from '../../../lib/listing-specifications.js';
+import { selectedSellingCandidates, sellingProductFacts } from '../../selling-point-candidates/scripts/extract.js';
 
 export function imageProductMaterial(book) {
   const rows = sellingProductFacts(book).filter(row => !row.superseded);

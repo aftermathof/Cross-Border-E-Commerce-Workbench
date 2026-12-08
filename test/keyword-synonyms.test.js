@@ -5,9 +5,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {keywordSynonymGroups,deduplicateKeywordChanges} from '../skills/keyword-research/scripts/synonyms.js';
 import {extractKeywords} from '../skills/keyword-research/scripts/terms.js';
-import {createProject,commitProject} from '../lib/project-workbook.js';
-import {validateStoredCopy} from '../skills/wo-mercado-workbench/stored-copy.js';
-import {execute} from '../skills/wo-mercado-workbench/run.js';
+import {createProject,commitProject,readProject} from '../lib/project-workbook.js';
+import {validateStoredCopy} from '../skills/wo-mercado-workbench/scripts/stored-copy.js';
+import {execute} from '../skills/wo-mercado-workbench/scripts/run.js';
 
 const project={market:'mx',name:'吹风机',localName:'Secadoras de cabello'};
 const base={zh:'吹风机',layer:'核心',fit:'可采用',intent:'品类主体',searchIntent:'寻找吹干头发的整机',reason:'当地同类品名',origin:'市场原词'};
@@ -35,6 +35,40 @@ test('整批提词结束后跨来源包比较不同用字的同义品名，采�
   assert.equal(reviews,1);
   assert.deepEqual(result.map(row=>row.term),[first]);
   assert.deepEqual(result[0].synonymTerms,[second]);
+});
+
+test('首次提词和重新分析都将最后一件竞品详情末尾的有效词写入项目',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'wb-all-keyword-sources-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const book=await createProject({projectsDir:root,market:'br',category:'MLB5412',name:'吹风机',price:100});
+  const batch=book.project.batch;
+  const peers=Array.from({length:7},(_,i)=>({id:'ml'+i,商品ID:'MLB'+(700+i),batch,平台:'美客多',站点:'BR',
+    标题:'Secador',详细描述:i===6 ? 'Uso em casa. '.repeat(1200)+'Para uso diário.' : 'Uso em casa.'}));
+  await commitProject(book.file,{expectedRevision:book.revision,project:{flow:'keywordExtraction',supplementConfirmedBatch:batch},
+    append:{官网竞品:peers}});
+  const term='para uso diário';
+  for (const reanalyzeKeywords of [false,true]) {
+    let packets=0;
+    const ask=async prompt=>{
+      if (prompt.includes('识别商品标题中实际出现的商业品牌')) return {identified:[{index:0,terms:[]}]};
+      if (prompt.includes('所有候选关键词的语义同义关系')) return {groups:[]};
+      assert.match(prompt,/从竞品原文中的场景和操作出发/);
+      const data=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"market":')));
+      packets++;
+      return {terms:['secador',term].flatMap(word=>{
+        const hit=data.sources.find(s=>s.local && s.excerpts.some(v=>v.toLowerCase().includes(word)));
+        return hit ? [phrase(word,{sourceKeys:[hit.key]})] : [];
+      })};
+    };
+    await execute({root,file:book.file,action:'supply',data:{reanalyzeKeywords}},null,{ask});
+    assert.ok(packets>1);
+    const saved=await readProject(book.file);
+    const chosen=saved.sheets.关键词.filter(row=>row.active && !row.superseded);
+    assert.deepEqual(new Set(chosen.map(row=>row.term)),new Set(['secador',term]));
+    const ref=chosen.find(row=>row.term===term).sourceRefs[0];
+    assert.equal(ref.productId,'MLB706');
+    assert.match(ref.quote,/Para uso diário\.$/u);
+  }
 });
 
 test('模型即使错误合并，异量值、单位、上限、环境、随附条件和相反含义仍分开',async()=>{

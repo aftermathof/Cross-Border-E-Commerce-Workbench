@@ -9,8 +9,8 @@ import { evaluate as title } from '../skills/title-generation/scripts/validate.j
 import { evaluate as points } from '../skills/five-point-writing/scripts/validate.js';
 import { evaluate as description } from '../skills/detailed-description/scripts/validate.js';
 import { createProject, commitProject, readProject } from '../lib/project-workbook.js';
-import { validateStoredCopy } from '../skills/wo-mercado-workbench/stored-copy.js';
-import { execute } from '../skills/wo-mercado-workbench/run.js';
+import { validateStoredCopy } from '../skills/wo-mercado-workbench/scripts/stored-copy.js';
+import { execute } from '../skills/wo-mercado-workbench/scripts/run.js';
 import { exampleTitle, exampleDescription } from './fixtures/listing-material.js';
 
 test('历史稿的当地正文按目标市场复核数值，保留中文和型号原样', () => {

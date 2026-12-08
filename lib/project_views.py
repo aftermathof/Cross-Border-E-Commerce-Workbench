@@ -20,9 +20,8 @@ from openpyxl.styles import NamedStyle
 from openpyxl.utils import get_column_letter
 
 EXCEL_SKILL = Path(__file__).resolve().parents[1]/"skills"/"excel-generation"
-sys.path.insert(0,str(EXCEL_SKILL))
-from workbook_style import style_sheet, style_version_rows
 sys.path.insert(0,str(EXCEL_SKILL/"scripts"))
+from workbook_style import style_sheet, style_version_rows
 from evidence_text import compact, evidence_line, price_evidence, price_label, listing_price
 from competitor_images import IMAGE_VERSION, image_pool, render_images
 from workbook_images import IMAGE_SHEET, render_studio

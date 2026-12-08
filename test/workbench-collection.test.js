@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { launchEgoTestBrowser } from './fixtures/ego-browser.js';
-import { filterScope, matchExportedCandidates, readCandidate, verifyBluePrice } from '../skills/wo-lanjing-scrab/collect.js';
+import { filterScope, matchExportedCandidates, readCandidate, verifyBluePrice } from '../skills/wo-lanjing-scrab/scripts/collect.js';
 import { collectBatch, mercadoId, salesEvidence } from '../lib/workbench-collection.js';
 import { CollectionPages } from '../lib/browser.js';
 import { currentOffer } from '../lib/workbench-prices.js';

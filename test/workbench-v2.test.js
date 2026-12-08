@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execute } from '../skills/wo-mercado-workbench/run.js';
+import { execute } from '../skills/wo-mercado-workbench/scripts/run.js';
 import { createWorkbenchApp } from '../lib/workbench-app.js';
 import { runWorkbookPython, trashProject } from '../lib/project-workbook.js';
 
@@ -213,9 +213,9 @@ test('新版工作流保留失败来源并在补资料、标题、五点处等�
         }]);
         assert.equal(material.references[0].id, 'mercadolibre:MLB12345678/P1');
         assert.equal(material.sellingCandidates.length, 5);
-        assert.deepEqual(material.competitorDescriptions, [{
-          productId: 'MLB999888', title: 'Secador', section: 'Descrição', excerpt: 'Secagem prática para o dia a dia.'
-        }]);
+        assert.equal(material.peerPassages.length,1);
+        assert.equal(material.peerPassages[0].section,'Descrição');
+        assert.equal(material.peerPassages[0].excerpt,'Secagem prática para o dia a dia.');
         assert.ok(!JSON.stringify(material.referenceSections).includes('Título do concorrente'));
         if (!prompt.includes('请修正以下问题')) return { text: '<b>Secador de cabelo.</b>', zh: '吹风机。' };
         assert.match(prompt, /纯文本/);

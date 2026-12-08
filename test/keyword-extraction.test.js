@@ -2,6 +2,7 @@ import { keywordCandidateChecked, keywordRepresentatives } from '../public/js/ke
 import { normalizeMarketingKeyword } from '../public/js/keyword-marketing.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { keywordEvidence } from '../skills/wo-mercado-workbench/scripts/run.js';
 import { canUseInListing, classifyManualKeywords, extractKeywords, keywordExtractionChanges, keywordInputs, storedKeywordFit } from '../skills/keyword-research/scripts/terms.js';
 
 const project={market:'br',name:'吹风机'};
@@ -10,6 +11,58 @@ const evidence={blue:[],candidates:[{ASIN:'B000000001',标题:'Hair dryer with d
 const term={term:'secador com difusor',zh:'带扩散风罩的吹风机',intent:'功能技术',intentSecondary:'品类主体',
   layer:'功能',searchIntent:'找随附扩散风罩的机型',placement:'暂不使用',frontRequired:false,useST:false,
   fit:'待核实',reason:'包装清单未确认扩散风罩',sourceKeys:['K1']};
+
+test('工作台按本批入选商品读取完整原文，跨包整合尾件、末条要点、详情尾段及已筛选评论',async()=>{
+  const batch='current';
+  const long=Array.from({length:1450},(_,i)=>'trecho '+i+'.').join('\n')+'\nAlça dobrável.';
+  const official=Array.from({length:33},(_,i)=>({id:'item'+i,batch,平台:'美客多',站点:'BR',商品ID:'MLB'+(100+i),
+    标题:'Secador '+i,页面要点:Array.from({length:8},(_,j)=>'Item '+i+' característica '+j),
+    详细描述:i===32 ? long : 'Descrição do produto '+i}));
+  // A historical worksheet may lack the batch column. The selected product still has a stable ID.
+  delete official[32].batch;
+  official[32].页面要点[7]='Cabo giratório.';
+  const amazon={id:'us',batch,商品身份:'amazon:asin:B000000001',链接:'https://www.amazon.com/dp/B000000001',
+    标题:'Dryer',页面要点:['Cold shot'],详细描述:'Inapplicable Amazon description'};
+  const blue={id:'blue',batch,站点:'MLB',商品ID:'MLB999',匹配依据:'同类',标题:'Secador de cabelo',
+    原始字段:{五点描述:['Bico estreito'],商品描述:'Pegada anatômica',关键词:'motor silencioso'}};
+  const reviews=Array.from({length:26},(_,i)=>({id:'r'+i,batch,商品ID:'MLB132',评论原文:'Uso no salão '+i+'.'}));
+  const book={project:{...project,batch},sheets:{
+    官网竞品:[...official,amazon,{...official[0],id:'stale',batch:'other',标题:'earlier batch'}],
+    蓝鲸候选:[blue,{...blue,id:'excluded',商品ID:'MLB1000',标题:'rejected product'}],
+    采集进度:[{batch,source:'mercado',coverage:{rejectedBlueIds:['MLB1000']}}],
+    关键词:Array.from({length:61},(_,i)=>({batch,id:'s'+i,站点:'BR',关键词:'Buscas '+i})),
+    评论原文:[...reviews,{id:'theme',batch,kind:'reviewTheme',reviewIds:reviews.map(r=>r.id),
+      passages:reviews.map(r=>({reviewId:r.id,quote:r.评论原文}))}]
+  }};
+  const material=keywordEvidence(book);
+  const inputs=keywordInputs(book.project,[],material);
+  const entered=new Map();
+  const wanted=['cabo giratório','alça dobrável','pegada anatômica'];
+  let finalTerms;
+  const rows=await extractKeywords(book.project,[],material,async prompt=>{
+    const data=JSON.parse(prompt.split('\n').findLast(line=>line.startsWith('{"market":')));
+    if (data.keywords) { finalTerms=data.keywords.map(r=>r.term); return {groups:[]}; }
+    for (const source of data.sources) entered.set(source.key,source);
+    return {terms:wanted.flatMap(word=>{
+      const source=data.sources.find(s=>s.local && s.excerpts.some(fragment=>fragment.toLowerCase().includes(word)));
+      return source ? [{...term,term:word,sourceKeys:[source.key]}] : [];
+    })};
+  });
+  assert.deepEqual(new Set(entered.keys()),new Set(inputs.sources.map(s=>s.key)));
+  const text=[...entered.values()].flatMap(s=>s.excerpts).join('\n');
+  for (const row of official) {
+    for (const fragment of [row.标题,...row.页面要点,...row.详细描述.split('\n')]) assert.ok(text.includes(fragment),fragment);
+  }
+  for (const fragment of ['Cabo giratório.','Alça dobrável.','Cold shot','Bico estreito','motor silencioso','Buscas 60','Uso no salão 25.'])
+    assert.ok(text.includes(fragment),fragment);
+  assert.doesNotMatch(text,/earlier batch|Inapplicable Amazon description|rejected product/u);
+  assert.ok([...entered.values()].some(s=>!s.local && s.excerpts.includes('Cold shot')));
+  assert.deepEqual(new Set(finalTerms),new Set(wanted));
+  const last=rows.find(r=>r.term==='alça dobrável');
+  assert.equal(last.sourceRefs[0].productId,'MLB132');
+  assert.equal(last.sourceRefs[0].section,'详细描述');
+  assert.match(last.sourceRefs[0].quote,/Alça dobrável\.$/u);
+});
 
 test('手动核实按双语词组保存，取消选用和重新提词各自保留对应状态',()=>{
   const input=keywordInputs(project,[],{});

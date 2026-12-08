@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateTitle } from '../skills/title-generation/engine.js';
-import { validateDescription } from '../skills/five-point-writing/engine.js';
+import { validateTitle } from '../skills/title-generation/scripts/engine.js';
+import { validateDescription } from '../skills/five-point-writing/scripts/engine.js';
 
 test('counts Unicode characters and rejects edits over both hard limits', () => {
   assert.throws(() => validateTitle({ text: 'é'.repeat(194), zh: '对照' }, 'Audio'), { status: 400 });
@@ -16,7 +16,7 @@ test('counts Unicode characters and rejects edits over both hard limits', () => 
 });
 
 test('sales evidence separates visible volume and rank from promo labels', async () => {
-  const { salesSignals } = await import('../skills/keyword-research/mercadolibre.js');
+  const { salesSignals } = await import('../skills/keyword-research/scripts/mercadolibre.js');
   assert.deepEqual(salesSignals('Novo | +10 mil vendidos', 'MAIS VENDIDO · 2º em Fones'),
     { salesCount: 10000, sold: '10 mil vendidos', rank: 2, bestSeller: true });
   assert.equal(salesSignals('', 'OFERTA DO DIA').bestSeller, false);

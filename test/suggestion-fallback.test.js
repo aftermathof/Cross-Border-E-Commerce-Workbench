@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { suggestionQueries, sameCategory } from '../skills/keyword-research/mercadolibre.js';
+import { suggestionQueries, sameCategory } from '../skills/keyword-research/scripts/mercadolibre.js';
 
 for (const [category, withPart, partFor, parts, otherPart] of [
   ['secador de cabelo','com difusor','difusor para','difusores','suporte'],

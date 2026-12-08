@@ -2,8 +2,8 @@ import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import mammoth from 'mammoth';
 import { PDFParse } from 'pdf-parse';
-import { boundedText, fail } from '../../lib/utils.js';
-import { runWorkbookPython } from '../../lib/project-workbook.js';
+import { boundedText, fail } from '../../../lib/utils.js';
+import { runWorkbookPython } from '../../../lib/project-workbook.js';
 
 function decodeSupplierText(buffer) {
   if (buffer[0]===0xff && buffer[1]===0xfe) return new TextDecoder('utf-16le').decode(buffer);

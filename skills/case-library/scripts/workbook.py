@@ -14,8 +14,8 @@ from zipfile import BadZipFile, ZipFile
 
 from openpyxl import Workbook, load_workbook
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "excel-generation"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "excel-generation" / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "lib"))
 from project_workbook import Problem, category, retry_sharing
 from workbook_style import style_sheet
 from workbook_images import validate_image

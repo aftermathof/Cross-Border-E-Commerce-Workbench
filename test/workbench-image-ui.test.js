@@ -353,7 +353,7 @@ test('生图页按分类复用选图，逐张规划与判重，保留草稿、�
   assert.equal(await page.getByText(/内容重复（第 1 张）/).count(),0);
   nextReview = {verdict:'uncertain',conflictIndex:0,reason:'画面不能辨明安装方式'};
   await generate.click();
-  await page.locator('.image-preview .image-review').waitFor({state:'detached'});
+  await button('确认这张图').and(page.locator('button:enabled')).waitFor();
   assert.equal(await page.getByText(/内容待核对|画面不能辨明安装方式/).count(),0);
   assert.equal(await button('确认这张图').isEnabled(),true);
   await prompt.fill('展示安装过程');

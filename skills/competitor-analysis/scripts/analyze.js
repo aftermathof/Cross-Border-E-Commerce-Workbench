@@ -276,12 +276,12 @@ export async function analyzeBook(book,{ask=askWorkbench,saveReviewBatches,progr
     const themeMap=new Map(reviewRows.filter(t=>products.some(c=>c.identity===t.商品身份)).map((t,i)=>['V'+(i+1),t]));
     const prompt=[instructions,'归纳竞品差异。按模板输出 JSON，缺项留空。',template,
       '输入证据：'+JSON.stringify({name:project.name,category:project.categoryName,facts:compactFacts,userSpecifications:userValues,
-        knownNeeds:[...knownNeeds.values()].slice(0,20),
+        knownNeeds:[...knownNeeds.values()],
         socialSceneLeads:project.socialSceneResearch?.batch===project.batch ? project.socialSceneResearch.scenes : [],
         products:products.map(({key,title,extracts})=>({key,title,extracts})),
         reviews:[...themeMap].map(([key,t])=>({key,productKey:products.find(c=>c.identity===t.商品身份).key,
           dimension:t.dimension,scene:t.scene,sentiment:t.sentiment,
-          quotes:[...new Set(themeReviews(t,originals).map(r=>r.text))].slice(0,2)}))})].join('\n');
+          quotes:[...new Set(themeReviews(t,originals).map(r=>r.text))]}))})].join('\n');
     const batchContext={byKey,themeMap,originals,products,userValues,material,project};
     let audit=await ask(prompt),needs;
     try { needs=readNeeds(audit,batchContext); }

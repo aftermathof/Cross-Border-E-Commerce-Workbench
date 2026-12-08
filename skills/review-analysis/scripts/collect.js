@@ -1,8 +1,8 @@
-import { navigate } from '../../lib/browser.js';
-import { oneLine } from '../../lib/utils.js';
+import { navigate } from '../../../lib/browser.js';
+import { oneLine } from '../../../lib/utils.js';
 
 import { rankedReviews } from './ranked-reviews.js';
-import { marketplaceUrl } from '../../lib/mercado-page.js';
+import { marketplaceUrl } from '../../../lib/mercado-page.js';
 const reviewSelector = '.ui-review-capability-comments__comment__content, .ui-review-capability-comments__comment__content p';
 
 export async function getReviews(page, domain, reviewCount, resume, options={}) {

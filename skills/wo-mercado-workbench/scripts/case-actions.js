@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { reviewStages, receiptIssues, hasMethod } from '../../public/js/review-receipt.js';
-import { caseSectionForStage, referencePoints, selectCases } from '../../lib/case-library.js';
-import { productIdentity } from '../../lib/library-research.js';
+import { reviewStages, receiptIssues, hasMethod } from '../../../public/js/review-receipt.js';
+import { caseSectionForStage, referencePoints, selectCases } from '../../../lib/case-library.js';
+import { productIdentity } from '../../../lib/library-research.js';
 import { validateStoredCopy } from './stored-copy.js';
-import { archiveCompetitor, competitorReferences } from '../../lib/competitor-archive.js';
-import { reviewOwnListing } from '../case-library/category-review.js';
+import { archiveCompetitor, competitorReferences } from '../../../lib/competitor-archive.js';
+import { reviewOwnListing } from '../../case-library/scripts/category-review.js';
 
 const stageSheets = {title: '标题', points: '五点', description: '详细描述'};
 const must = (ok, message) => { if (!ok) throw Object.assign(new Error(message), {status:422}); };

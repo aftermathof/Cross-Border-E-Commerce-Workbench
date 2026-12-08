@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { verifySpecifications, verifyStoredSpecifications } from '../lib/listing-specifications.js';
 import { evaluate as bullets } from '../skills/five-point-writing/scripts/validate.js';
 import { confirmExternal, commitProject, lookupCategory, readProject } from '../lib/project-workbook.js';
-import { execute } from '../skills/wo-mercado-workbench/run.js';
+import { execute } from '../skills/wo-mercado-workbench/scripts/run.js';
 import { runCaseAction } from '../lib/case-library.js';
 import { exampleTitle, examplePoints, exampleDescription } from './fixtures/listing-material.js';
 

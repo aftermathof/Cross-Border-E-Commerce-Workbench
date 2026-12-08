@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { caseSectionForStage } from '../../lib/case-library.js';
-import { hasMethod, hasReviewContent, reviewStages as stages } from '../../public/js/review-receipt.js';
+import { caseSectionForStage } from '../../../lib/case-library.js';
+import { hasMethod, hasReviewContent, reviewStages as stages } from '../../../public/js/review-receipt.js';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const trim = value => typeof value === 'string' ? value.trim() : '';

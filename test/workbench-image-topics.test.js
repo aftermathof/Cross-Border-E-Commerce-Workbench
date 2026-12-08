@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { classifyReferences, derivePrompt, optimizePrompt, planTopic } from '../skills/image-generation/engine.js';
-import { slotAssignment } from '../skills/image-generation/visual-topics.js';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, basename } from 'node:path';
+import { classifyReferences, derivePrompt, optimizePrompt, planTopic } from '../skills/image-generation/scripts/engine.js';
+import { slotAssignment } from '../skills/image-generation/scripts/visual-topics.js';
 
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADElEQVR4nGP8zwACAAYIAQFazwZIAAAAAElFTkSuQmCC','base64');
 const category = '产品对比';
@@ -100,15 +102,16 @@ test('明确临时故障仅重试本次模型调用一次', async () => {
 
 test('维度规划核对本品证据、同类历史及改词，缺证或非法冲突编号不能放行', async () => {
   const proposed = {topic:'安装方式',evidence:'配三脚架及磁吸支架',conflictIndex:0,reason:''};
-  const result = await planTopic({...options,prompt:'换成安装方式对比'},async (op,req)=>{
+  const input = {...options,references:[{designEvidence:'双分栏'}],prompt:'换成安装方式对比'};
+  const result = await planTopic(input,async (op,req)=>{
     assert.equal(op,'analyze');
     for (const term of ['配三脚架及磁吸支架','白天清楚可见','换成安装方式对比','两种固定方式','80 cm']) assert.ok(req.prompt.includes(term));
-    assert.deepEqual(await readFile(req.images[0]),pixel);
+    assert.match(req.prompt,/双分栏/);
     return proposed;
   });
   assert.deepEqual(result,proposed);
-  await assert.rejects(planTopic(options,async()=>({...proposed,evidence:''})),/依据|证据/);
-  await assert.rejects(planTopic(options,async()=>({...proposed,conflictIndex:8})),/图位/);
+  await assert.rejects(planTopic(input,async()=>({...proposed,evidence:''})),/依据|证据/);
+  await assert.rejects(planTopic(input,async()=>({...proposed,conflictIndex:8})),/图位/);
 });
 
 test('参考图按四张分批反推，优化建议作用于中文稿', async () => {
@@ -116,7 +119,7 @@ test('参考图按四张分批反推，优化建议作用于中文稿', async ()
   const draft = {prompt:'支架靠左，保留右侧空间'};
   let count = 0;
   const result = await derivePrompt({...options,project:{...options.project,market:'MX'},references,
-    ownPhoto:'不应读取的本品实拍.png',previousPrompt:'支架放在正中央',suggestion:'改在左侧'},async (op,req)=>{
+    previousPrompt:'支架放在正中央',suggestion:'改在左侧'},async (op,req)=>{
     assert.equal(op,'analyze');
     if (req.images.length) {
       assert.equal(req.images.length,count?1:4);
@@ -168,9 +171,9 @@ test('重组复用逐图记录，只读取缺少分析的原图并保持勾选�
 });
 
 test('优化中文提示词保留指定画面文案', async () => {
-  const input = {...options,project:{...options.project,market:'MX'},prompt:'支架靠左。铭牌印“A-12”。',suggestion:'改为俯拍'};
+  const input = {...options,references:[],project:{...options.project,market:'MX'},prompt:'支架靠左。铭牌印“A-12”。',suggestion:'改为俯拍'};
   const draft = {prompt:'俯拍支架，保持左侧位置和铭牌“A-12”。'};
-  const revised = await optimizePrompt(input,async request=>{
+  const revised = await optimizePrompt(input,async (_op,{prompt:request})=>{
     assert.ok(request.includes(input.prompt.replaceAll('"','\\"')));
     assert.ok(request.includes(input.suggestion));
     assert.match(request.split('\n').at(-1), /当前为副图：禁止新增 Logo/u);
@@ -178,4 +181,23 @@ test('优化中文提示词保留指定画面文案', async () => {
   });
   assert.deepEqual(revised,draft);
   await assert.rejects(optimizePrompt(input,async()=>({prompt:''})),/中文优化稿/u);
+});
+
+test('主图反推最终写稿与优化都携带最新整套上传图，包括单独 Logo 和套装清单',async t=>{
+  const dir = await mkdtemp(join(tmpdir(),'workbench-kit-'));
+  t.after(()=>rm(dir,{force:true,recursive:true}));
+  const ownPhotos = ['main.png','logo.png','kit.png'].map(name=>join(dir,name));
+  await Promise.all(ownPhotos.map(file=>writeFile(file,pixel)));
+  const input = {...options,index:1,category:'主图',references:[{id:'r1',designEvidence:'参考构图'}],
+    directory:dir,ownPhotos,previousPrompt:'只放三脚架',prompt:'只放三脚架',suggestion:'展示随附件'};
+  const draft = {prompt:'主机居中，其余配件按当前清单分组摆放。'};
+  async function inspect(op,{images,prompt}) {
+    assert.equal(op,'analyze');
+    assert.deepEqual(images.map(file=>basename(file)),['own-product-1.png','own-product-2.png','own-product-3.png']);
+    assert.match(prompt,/套装清单/);
+    assert.deepEqual(await readFile(images[2]),pixel);
+    return draft;
+  }
+  assert.deepEqual(await derivePrompt(input,inspect),draft);
+  assert.deepEqual(await optimizePrompt(input,inspect),draft);
 });

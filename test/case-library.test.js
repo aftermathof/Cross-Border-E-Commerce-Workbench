@@ -12,7 +12,7 @@ import { runCaseAction } from '../lib/case-library.js';
 
 const snapshotReader = [
   'import sys',
-  'sys.path.insert(0, '+JSON.stringify(fileURLToPath(new URL('../skills/case-library/',import.meta.url)))+')',
+  'sys.path.insert(0, '+JSON.stringify(fileURLToPath(new URL('../skills/case-library/scripts/',import.meta.url)))+')',
   'from case_records import record_text',
   'def snapshot_text(sheet): return record_text(sheet,None)'
 ].join('\n');
@@ -372,7 +372,7 @@ test('双市场独立类目表：同时提交两个商品、重复入库及相�
 
 test('一键入库拒绝未完成、缺少确认、过期请求与错误链接；正式写库后可重试同步项目',async t => {
   const {run,options} = await sandbox(t);
-  const {runCaseWorkflow} = await import('../skills/wo-mercado-workbench/case-actions.js');
+  const {runCaseWorkflow} = await import('../skills/wo-mercado-workbench/scripts/case-actions.js');
   const book = {id:'draft-project',revision:24,project:{market:'BR',categoryId:'MLB123',categoryName:'手持风扇',
     localName:'Ventilador portátil',price:88,currency:'BRL',flow:'description'},stages:{},
     sheets:{本品资料:[{field:'电压',value:'220 V'}],版本记录:[],案例引用:[],本品复盘:[]}};
@@ -580,7 +580,7 @@ test('迁移移除旧规则和隐藏底稿，逐页保存商品与复盘记录',
     ' s.defined_names.add(DefinedName("_CaseSnapshot",attr_text=f"_CaseRecords!$A${i}:$A${i}"))',
     'w.save(sys.argv[1]); w.close()'
   ].join('\n'),saved.workbookPath]);
-  const script=fileURLToPath(new URL('../skills/case-library/workbook.py',import.meta.url));
+  const script=fileURLToPath(new URL('../skills/case-library/scripts/workbook.py',import.meta.url));
   const migrate=()=>JSON.parse(execFileSync(python,['-B','-X','utf8',script,'migrate'],{input:JSON.stringify({casesDir:options.casesDir})}));
   assert.deepEqual(migrate().updatedWorkbooks,[saved.workbookPath]);
   assert.deepEqual(await run('list',base),before);
@@ -633,7 +633,7 @@ test('旧商品和方法论移出快照并删除折叠列，手改及改名后�
     's.column_dimensions["F"].width=22; m.column_dimensions["F"].hidden=True',
     's["B2"]="手改市场"; w.save(sys.argv[1]); w.close()'
   ]);
-  const script = fileURLToPath(new URL('../skills/case-library/workbook.py',import.meta.url));
+  const script = fileURLToPath(new URL('../skills/case-library/scripts/workbook.py',import.meta.url));
   const migrate = () => JSON.parse(execFileSync(python,['-X','utf8','-B',script,'migrate'],
     {input:JSON.stringify({casesDir:options.casesDir}),encoding:'utf8'}));
   assert.deepEqual(migrate().updatedWorkbooks,[saved.workbookPath]);

@@ -1,5 +1,5 @@
-import { navigate } from '../../lib/browser.js';
-import { marketplaceUrl } from '../../lib/mercado-page.js';
+import { navigate } from '../../../lib/browser.js';
+import { marketplaceUrl } from '../../../lib/mercado-page.js';
 
 const starNames = ['one_star','two_star','three_star','four_star','five_star'];
 const bodies = '[data-hook="review-body"], .ui-review-capability-comments__comment__content';

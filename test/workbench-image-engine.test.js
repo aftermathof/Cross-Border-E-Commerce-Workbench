@@ -5,10 +5,10 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { generatedFile } from '../skills/image-generation/codex.js';
-import { createImageRunner } from '../skills/image-generation/providers.js';
-import { generateImage, readReferenceImage, normalizePhoto } from '../skills/image-generation/engine.js';
-import { downloadReferenceBytes, localRaster, readGeneratedPng } from '../skills/image-generation/media.js';
+import { generatedFile } from '../skills/image-generation/scripts/codex.js';
+import { createImageRunner } from '../skills/image-generation/scripts/providers.js';
+import { generateImage, readReferenceImage, normalizePhoto } from '../skills/image-generation/scripts/engine.js';
+import { downloadReferenceBytes, localRaster, readGeneratedPng } from '../skills/image-generation/scripts/media.js';
 
 test('each image action starts with Antigravity; a quota fallback carries the same inputs through the current action', async () => {
   const request = {prompt:'edited prompt', images:['own-product.png']};

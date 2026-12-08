@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { verifySpecifications } from '../../../lib/listing-specifications.js';
 export { verifySpecifications };
-import { validateDescription } from '../engine.js';
+import { validateDescription } from './engine.js';
 import { identifierTerms } from '../../../public/js/listing-identifiers.js';
 
 export function evaluate(raw, material = {}, {specificationsConfirmed = false} = {}) {

@@ -7,7 +7,7 @@ const MAX_DOWNLOAD = 8 * 1024 * 1024;
 const MAX_LOCAL = 32 * 1024 * 1024;
 const MAX_DECODED_PNG = 150 * 1024 * 1024;
 const pythonScript = fileURLToPath(new URL('./raster.py', import.meta.url));
-const windowsScript = fileURLToPath(new URL('../excel-generation/scripts/fetch-cdn-image.ps1', import.meta.url));
+const windowsScript = fileURLToPath(new URL('../../excel-generation/scripts/fetch-cdn-image.ps1', import.meta.url));
 
 function runBytes(command, args, input, maxBuffer, timeout) {
   return new Promise((resolve, reject) => {

@@ -1,5 +1,5 @@
-import { navigate } from '../../lib/browser.js';
-import { oneLine } from '../../lib/utils.js';
+import { navigate } from '../../../lib/browser.js';
+import { oneLine } from '../../../lib/utils.js';
 
 export async function collectAmazon(page, englishQuery, skipAsin = () => false) {
   if (!englishQuery) return {titles:[], products:[]};

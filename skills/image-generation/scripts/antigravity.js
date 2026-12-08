@@ -3,7 +3,7 @@ import { lstat, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hydrogenFailure, hydrogenModel, isQuotaError } from '../../lib/workbench-model.js';
+import { hydrogenFailure, hydrogenModel, isQuotaError } from '../../../lib/workbench-model.js';
 
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/iu;
 const settings = {
@@ -180,7 +180,7 @@ export async function antigravityArtifact(run, images, cwd, brain = join(homedir
 export async function generateWithAntigravity({cwd,prompt,images = []}) {
   const files = await sourceFiles(cwd, images);
   const request = [
-    'Use the built-in image-generator subagent via invoke_subagent to generate one original square product photograph or graphic. Wait until it finishes. A native JPEG or PNG is acceptable. Leave the artifact in its native conversation location.',
+    'Use the built-in image-generator subagent via invoke_subagent to generate one original square commercial product photograph (with clean modern editorial typography when text is specified). Wait until it finishes. A native JPEG or PNG is acceptable. Leave the artifact in its native conversation location.',
     'Tell the image-generator to call native generate_image with the exact ImagePaths below in order. Preserve the referenced product. No manual drawing, shell, copying, editing files, or other rendering methods. If native generation fails, report its actual error.',
     'Reference ImagePaths: ' + JSON.stringify(files), 'Art direction:', prompt
   ].join('\n');

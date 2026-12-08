@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { launchEgoTestBrowser } from './fixtures/ego-browser.js';
-import { readAmazonGallery } from '../skills/product-highlights/amazon-gallery.js';
+import { readAmazonGallery } from '../skills/product-highlights/scripts/amazon-gallery.js';
 import { uniqueGalleryImages } from '../public/js/gallery-images.js';
 
 test('图库按平台资源去重并保留顺序', () => {

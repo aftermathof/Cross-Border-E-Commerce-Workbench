@@ -4,11 +4,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProject, commitProject, readProject } from '../lib/project-workbook.js';
-import { execute } from '../skills/wo-mercado-workbench/run.js';
+import { execute } from '../skills/wo-mercado-workbench/scripts/run.js';
 import { numberedSupplierQuestions, pendingSupplierReplies, supplierQuestionText, supplierReplies } from '../public/js/supplement-questions.js';
 import { createWorkbenchApp } from '../lib/workbench-app.js';
 import { launchEgoTestBrowser } from './fixtures/ego-browser.js';
-import { importSupplierReplies } from '../skills/input-document/supplier-replies.js';
+import { importSupplierReplies } from '../skills/input-document/scripts/supplier-replies.js';
 
 test('历史问题沿用原来的缺项和草稿，按实际需要询问数值、配件、材料、操作与测试条件',async()=>{
   for (const [field,question] of [

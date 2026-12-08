@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { launchEgoTestBrowser } from './fixtures/ego-browser.js';
-import { getReviews } from '../skills/review-analysis/collect.js';
+import { getReviews } from '../skills/review-analysis/scripts/collect.js';
 
 test('6 到 15 条评论读取全部可见分页，并记录正文不足', {skip:process.env.WORKBENCH_EGO_TEST !== '1'}, async () => {
   const browser = await launchEgoTestBrowser();

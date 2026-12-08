@@ -1,8 +1,8 @@
-import { countChars, fail, json, oneLine } from '../../lib/utils.js';
-import { validateListingNumbers } from '../../lib/listing-numbers.js';
-import { assertNoListingIdentifiers } from '../../public/js/listing-identifiers.js';
+import { countChars, fail, json, oneLine } from '../../../lib/utils.js';
+import { validateListingNumbers } from '../../../lib/listing-numbers.js';
+import { assertNoListingIdentifiers } from '../../../public/js/listing-identifiers.js';
 
-import { containsSellingAside } from '../../public/js/selling-selection.js';
+import { containsSellingAside } from '../../../public/js/selling-selection.js';
 
 export const settings = await json(new URL('./config.json', import.meta.url));
 

@@ -1,8 +1,8 @@
-import { identifierTerms, assertNoListingIdentifiers } from '../../public/js/listing-identifiers.js';
-import { normalizeMarketingKeyword } from '../../public/js/keyword-marketing.js';
-import { countChars, fail, json, normalized, oneLine } from '../../lib/utils.js';
-import { containsEvidenceNote } from '../../public/js/selling-selection.js';
-import { validateListingNumbers } from '../../lib/listing-numbers.js';
+import { identifierTerms, assertNoListingIdentifiers } from '../../../public/js/listing-identifiers.js';
+import { normalizeMarketingKeyword } from '../../../public/js/keyword-marketing.js';
+import { countChars, fail, json, normalized, oneLine } from '../../../lib/utils.js';
+import { containsEvidenceNote } from '../../../public/js/selling-selection.js';
+import { validateListingNumbers } from '../../../lib/listing-numbers.js';
 
 export const settings = await json(new URL('./config.json', import.meta.url));
 

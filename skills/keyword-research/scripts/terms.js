@@ -6,6 +6,7 @@ import { isMarketingModifier, normalizeMarketingKeyword } from '../../../public/
 import { identifierTerms, keywordHasIdentifier } from '../../../public/js/listing-identifiers.js';
 import { keywordSynonymGroups, applySynonymGroups } from './synonyms.js';
 import { sites } from '../../../lib/mercado-page.js';
+import { isAmazonListing } from '../../../public/js/listing-translation.js';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { verifySpecifications } from '../../five-point-writing/scripts/validate.js';
@@ -18,9 +19,9 @@ const norm = value => String(value || '').normalize('NFKC').trim().toLocaleLower
 const hasText = value => typeof value === 'string' && value.trim().length > 0;
 function sourceMarket(row) {
   const code = value => ({mlb:'br', mlm:'mx'})[value] || value;
-  const itemSite = norm(row.商品ID).match(/^(ml[mb])-?\d+$/u)?.[1];
+  const itemSite = norm(row.商品ID || row.productId).match(/^(ml[mb])-?\d+$/u)?.[1];
   const markets = new Set([norm(row.站点), itemSite].filter(Boolean).map(code));
-  for (const value of [row.证据位置, row.链接]) {
+  for (const value of [row.证据位置, row.链接, row.url]) {
     let host;
     try { host = new URL(value).hostname.toLowerCase().replace(/\.$/u, ''); }
     catch { continue; }
@@ -84,30 +85,46 @@ export function keywordInputs(project, facts, evidence) {
   const entries = [];
   const market = norm(project.market);
   const seen = new Set();
-  function add(row, label, fragments, local = true) {
-    const excerpts = fragments.filter(hasText).map(x=>x.replace(/\s+/gu,' ').trim().slice(0,420));
-    if (!excerpts.length) return;
-    const location = row.商品ID || row.ASIN || row.输入词 || row.搜索词 || row.链接 || row.证据位置 || row.id;
+  function add(row, label, fragments) {
+    const pieces=[];
+    for (const fragment of fragments.flat().filter(hasText)) {
+      // Overlap long sections so a phrase spanning a packet boundary remains citable.
+      for (let start=0; start<fragment.length; start+=3000) {
+        pieces.push(fragment.slice(start,start+3200));
+        if (start+3200>=fragment.length) break;
+      }
+    }
+    const productId=row.商品ID || row.ASIN || row.productId;
+    const url=row.证据位置 || row.链接 || row.url || '';
+    const location=productId || row.输入词 || row.搜索词 || url || row.id;
     const site=sourceMarket(row);
-    const isLocal=Boolean(local && site === market);
-    const identity=JSON.stringify([label,location,excerpts,site,isLocal]);
-    if (seen.has(identity)) return;
-    seen.add(identity);
-    entries.push({key:'K'+(entries.length+1),label:[label,location].filter(Boolean).join(' · '),
-      url:row.证据位置 || row.链接 || '', excerpts, local:isLocal});
+    for (const excerpts of packBySize(pieces,piece=>piece.length,3200)) {
+      const local=!isAmazonListing(row) && site===market;
+      const identity=JSON.stringify([label,row.id,location,url,excerpts,site,local]);
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+      entries.push({key:'K'+(entries.length+1),label:[label,location].filter(Boolean).join(' · '),
+        section:label,rowId:row.id,productId,url,site,excerpts,local});
+    }
   }
   for (const row of evidence.suggestions || []) add(row,'站内推荐词',[row.关键词 || row.原始证据]);
+  const blueRows=new Set(evidence.blue || []);
   for (const row of evidence.candidates || []) {
-    const local=!(row.ASIN || row.平台==='Amazon');
-    add(row,'商品标题',[row.标题],local);
-    if (local) add(row,'商品要点及详情',[...[row.页面要点].flat().slice(0,4),row.详细描述]);
+    if (blueRows.has(row)) continue;
+    add(row,'商品标题',[row.标题 || row.title]);
+    add(row,'页面要点',[row.页面要点 || row.bullets]);
+    if (!isAmazonListing(row)) add(row,'详细描述',[row.详细描述 || row.description]);
   }
-  for (const row of evidence.blue || []) {
-    const terms = Object.entries(row.原始字段 || {}).filter(([field])=>/关键词|搜索词|keyword/i.test(field)).flatMap(([,v])=>v);
-    add(row,'蓝鲸选品',[row.标题,...terms]);
+  for (const row of blueRows) {
+    const raw=row.原始字段 || {};
+    const terms = Object.entries(raw).filter(([field])=>/关键词|搜索词|keyword/i.test(field)).flatMap(([,v])=>v);
+    add(row,'蓝鲸商品标题',[...new Set([row.标题 || row.title,raw.商品标题 || raw.标题 || raw.Title])]);
+    add(row,'蓝鲸页面要点',[row.页面要点 || row.bullets,raw.页面要点 || raw.五点描述]);
+    add(row,'蓝鲸详细描述',[row.详细描述 || row.description,raw.详细描述 || raw.商品描述]);
+    add(row,'蓝鲸导出词',terms);
   }
   for (const row of evidence.reviews || []) {
-    if (!row.kind) add(row,'买家评论原文',reviewPassages(row.评论原文 || row.text),!(row.ASIN || row.平台==='Amazon'));
+    if (!row.kind) add(row,'买家评论原文',reviewPassages(row.评论原文 || row.text));
   }
   const confirmed=facts.filter(f=>f.confirmed!==false && f.value!=null && String(f.value).trim() &&
     !/^(?:未知|不清楚|未确认|未提供|待核实|未核实|未证实|unknown|n\/a)(?:$|[，。；：、 ])/iu.test(String(f.value).trim()));
@@ -139,8 +156,9 @@ async function askForTerms(task, project, facts, input, ask, validate) {
 
 function keywordBatches(sources) {
   const local = sources.filter(source=>source.local);
+  if (!local.length) return [];
   const anchor = local.find(source=>source.label.startsWith('商品标题')) || local[0];
-  const batches = packBySize(local, row=>row.excerpts.join('').length, 9500, 30);
+  const batches = packBySize(sources, row=>row.excerpts.join('').length, 9500, 30);
   return batches.map(group=>group.includes(anchor) ? group : [anchor,...group]);
 }
 
@@ -149,7 +167,7 @@ export async function extractKeywords(project, facts, evidence, ask, {reviewWith
   const batches = keywordBatches(input.sources);
   if (!batches.length) throw Error('缺少可定位的目标市场词组，请补采站内联想或同类标题。');
   const factsForPrompt = await factExcerpts(input.facts, project.name, ask);
-  const task='从竞品原文中的场景和操作出发，判断买家会怎样搜索这个商品。按当地原话和已确认的本品事实提词，核心品名单列一次，按场景、需求和改变使用选择的属性给出独立短语，保留部位、数值、单位和条件。每批优先选最多 12 个不同购买意图，词条要能直接接在标题核心品名后。把评论里的动作、说明书句子、包装清单句留在证据栏，term 用买家会搜的配件、属性或用途短语；句中没有独立搜索意图就略过，避免重复已收词。只写一句中文释义和一句适用依据。scenes 仅供选取方向，词源必须能在 sources 的当地原文中找到。';
+  const task='从竞品原文中的场景和操作出发，判断买家会怎样搜索这个商品。逐项读完本包所有来源，按当地原话和已确认的本品事实提词，核心品名单列一次，按场景、需求和改变使用选择的属性给出独立短语，保留部位、数值、单位和条件。词条要能直接接在标题核心品名后。把评论里的动作、说明书句子、包装清单句留在证据栏，term 用买家会搜的配件、属性或用途短语。结合 retained 中各批已收词补足有依据的购买意图，相同词有新出处时可再次引用。只写一句中文释义和一句适用依据。scenes 与 local=false 的资料供判断使用情境，sourceKeys 必须指向 local=true 的目标市场原文。';
   const report = {rows:new Map(),errors:[]};
   const review = async response => {
     try { return await reviewModifiers(Array.isArray(response?.terms)?response.terms:[],input.facts,ask); }
@@ -159,7 +177,7 @@ export async function extractKeywords(project, facts, evidence, ask, {reviewWith
     const evidence = {...input,sources};
     const prompt = await keywordPrompt(task,{
       ...evidence,
-      sources:sources.map(({key,label,excerpts})=>({key,label,excerpts})),
+      sources:sources.map(({key,label,excerpts,site,local})=>({key,label,excerpts,site,local})),
       facts:factsForPrompt.map(({key,field,value,supplierQuestion})=>({key,field,value,supplierQuestion})),
       retained:[...report.rows.values()].map(row=>row.term)
     });
@@ -304,8 +322,7 @@ function verifiedTerm(item,{sources,facts,market},review,names) {
     const categoryAnchor=combined && names.has(anchor) && !term.includes(anchor);
     if (!anchor || (!term.includes(anchor) && !categoryAnchor) || (combined && (!/[\p{L}\d]{2}/u.test(anchor) ||
       /^(?:de|do|da|com|con|para|por|em|en|la|el|del)$/u.test(anchor))) ||
-      matched.some(s=>!s || !s.local) || !matched.some(s=>s.excerpts.some(line=>norm(line).includes(anchor))) ||
-      (!combined && matched.some(s=>!s.excerpts.some(line=>norm(line).includes(term))))) {
+      matched.some(s=>!s?.local || !s.excerpts.some(line=>norm(line).includes(anchor)))) {
       throw Error('关键词与引用的目标市场原文不符：'+item.term);
     }
     if ([...term].some(ch=>/\p{L}/u.test(ch) && !/\p{Script=Latin}/u.test(ch))) throw Error('词组须采用目标市场的当地用词：'+item.term);
@@ -325,10 +342,21 @@ function verifiedTerm(item,{sources,facts,market},review,names) {
         citedFactIds:citedFacts.length ? citedFacts.map(f=>f.id ?? f.key) : undefined});
     }
     checkModifier(item,citedFacts,review);
-    return checkProfessionalGrade({...classified,origin,active:item.fit==='可采用',...(combined || review ? modifierRecord(item,citedFacts,review) : {}),
+    const sourceRefs=matched.map(({rowId,productId,section,url,site,excerpts})=>{
+      const excerpt=excerpts.find(v=>norm(v).includes(anchor));
+      const quote=excerpt.split(/(?<=[.!?。！？])\s+|\r?\n/u).find(line=>norm(line).includes(anchor)) || excerpt;
+      return {rowId,productId,section,url,site,quote};
+    });
+    return checkProfessionalGrade({...classified,origin,sourceRefs,active:item.fit==='可采用',...(combined || review ? modifierRecord(item,citedFacts,review) : {}),
       source:[origin,...matched.map(s=>s.label)].join('；'),
-      evidence:[...matched.map(s=>[s.excerpts.find(v=>norm(v).includes(anchor)) || s.excerpts[0],s.url].filter(Boolean).join(' · ')),
+      evidence:[...sourceRefs.map(s=>[s.quote,s.url].filter(Boolean).join(' · ')),
         ...citedFacts.map(f=>'本品 · '+f.field+'：'+f.value)].join('\n')},facts);
+}
+
+function mergeTermEvidence(kept,other) {
+  kept.source=[...new Set([...kept.source.split('；'),...other.source.split('；')])].join('；');
+  kept.evidence=[...new Set([...kept.evidence.split('\n'),...other.evidence.split('\n')])].join('\n');
+  kept.sourceRefs=[...new Map([...kept.sourceRefs,...other.sourceRefs].map(ref=>[JSON.stringify(ref),ref])).values()];
 }
 
 function inspectTerms(response,input,report={rows:new Map(),errors:[]},reviews=new Map()) {
@@ -349,8 +377,7 @@ function inspectTerms(response,input,report={rows:new Map(),errors:[]},reviews=n
       if (!existing) { report.rows.set(key,row); continue; }
       if (['fit','layer'].some(field=>existing[field]!==row[field]))
         throw Error('同一词组的分层或适用性判断冲突：'+row.term);
-      existing.source=[...new Set([...existing.source.split('；'),...row.source.split('；')])].join('；');
-      existing.evidence=[...new Set([...existing.evidence.split('\n'),...row.evidence.split('\n')])].join('\n');
+      mergeTermEvidence(existing,row);
     } catch (error) {
       report.errors.push({term:item?.term,reason:error.message});
     }
@@ -368,6 +395,11 @@ function usableResults({rows,errors},{facts,market}) {
   const extracted=[...rows.values()];
   const canonical=keywordRepresentatives(extracted.map(row=>row.term),market);
   const terms=extracted.filter(row=>row.term===canonical.get(row.term));
+  const byTerm=new Map(terms.map(row=>[row.term,row]));
+  for (const row of extracted) {
+    const kept=byTerm.get(canonical.get(row.term));
+    if (kept && kept!==row) mergeTermEvidence(kept,row);
+  }
   if (facts.length && !terms.some(row=>row.active)) throw Error('没有可采用的关键词，请核对当地核心品名和已确认本品参数。');
   return terms.sort((a,b)=>Number(b.active)-Number(a.active));
 }

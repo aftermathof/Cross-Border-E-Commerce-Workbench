@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { access, copyFile, readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import * as generation from '../skills/image-generation/scripts/engine.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWorkbenchApp } from '../lib/workbench-app.js';
 import { createProject, commitProject, readProject, readStudioImage } from '../lib/project-workbook.js';
 import { runCaseAction } from '../lib/case-library.js';
-import { execute } from '../skills/wo-mercado-workbench/run.js';
+import { execute } from '../skills/wo-mercado-workbench/scripts/run.js';
 
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADElEQVR4nGP8zwACAAYIAQFazwZIAAAAAElFTkSuQmCC','base64');
 const productPhoto = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGNkYGhgYGBgYgADAAWqAITDD4JjAAAAAElFTkSuQmCC','base64');
@@ -40,6 +43,91 @@ test('手填提示词直接生成，点击前和出图期间的资料更新均�
   assert.equal((await post()).status,409);
   const saved=await readProject(book.file,{readOnly:true});
   assert.equal(saved.sheets.本品资料.find(r=>r.id==='height').value,'1.2 米');
+});
+
+test('经生图入口选题、反推、优化和出图均综合全部当前选图，按图版本复用观察', async t=>{
+  const root = await mkdtemp(join(tmpdir(),'wb-selected-images-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const book = await createProject({projectsDir:root,name:'支架',market:'br',category:'MLB5412',price:120});
+  const pngs = execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-B','-c',[
+    'import base64, io',
+    'from PIL import Image',
+    'for i in range(7):',
+    ' b=io.BytesIO(); Image.new("RGB",(2,2),(i*30,32,64)).save(b,"PNG"); print(base64.b64encode(b.getvalue()).decode())'
+  ].join('\n')],{encoding:'utf8',windowsHide:true}).trim().split(/\s+/u);
+  const digest = data=>createHash('sha256').update(Buffer.from(data,'base64')).digest('hex');
+  const versions = [0,1,2,3,4,5];
+  const labels = ['左侧柔光','俯拍','侧面','底部留白','末批黄铜标签','新增竖线','换版斜切窗'].map((v,i)=>v+'-fixture-'+i);
+  const cases = async (operation,{caseId})=>{
+    if (operation==='list') return {cases:versions.map((version,i)=>({id:'case'+i,archivedImages:[
+      {key:'position:1',sha256:digest(pngs[version]),imageCategory:'主图'}]}))};
+    assert.equal(operation,'readCaseImage');
+    const data = pngs[versions[Number(caseId.replace('case',''))]];
+    return {data,sha256:digest(data)};
+  };
+  const batches = [], compositions = [];
+  let expected;
+  const hand = '用户手写正面机位';
+  const run = async (operation,{images,prompt,cwd})=>{
+    if (operation==='analyze' && images.length) {
+      const observations = [];
+      for (const file of images) {
+        const source = pngs.indexOf((await readFile(file)).toString('base64'));
+        assert.ok(source>=0);
+        const number = Number(/reference-(\d+)/u.exec(file)[1]);
+        observations.push({number,evidence:labels[source]});
+      }
+      batches.push(observations.map(r=>r.evidence));
+      return {observations};
+    }
+    for (const label of labels) assert.equal(prompt.includes(label),expected.includes(label),label);
+    if (operation==='render') {
+      assert.ok(prompt.includes(hand));
+      compositions.push('出图');
+      const file=join(cwd,'native.png');
+      await writeFile(file,pixel);
+      return {file,directory:cwd};
+    }
+    if (prompt.includes('conflictIndex=0')) {
+      compositions.push('选题');
+      return {topic:'站立展示',evidence:'底座',reason:'',conflictIndex:0};
+    }
+    compositions.push(prompt.includes('按用户建议优化当前图位')?'优化':'反推');
+    return {prompt:'在白底拍摄支架，'+labels.findLast(label=>prompt.includes(label))};
+  };
+  const engine = Object.fromEntries(['planTopic','derivePrompt','optimizePrompt','generateImage'].map(
+    name=>[name,opts=>generation[name](opts,run)]));
+  const server = createWorkbenchApp({root,cases,imageEngine:engine}).listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const url='http://127.0.0.1:'+server.address().port+'/api/v2/projects/'+encodeURIComponent(book.id)+'/images';
+  let view=await (await fetch(url)).json();
+  const ids=view.refs.map(r=>r.id);
+  const act=async(action,data)=>{
+    const response=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({action,revision:view.revision,index:1,...data})});
+    view=await response.json();
+    assert.equal(response.status,200,view.error);
+  };
+  const choose=(i,selected)=>({refId:ids[i],category:'主图',selected});
+  await act('setReferences',{choices:[choose(5,false)]});
+  expected=labels.slice(0,5);
+  await act('prompt',{});
+  assert.ok(view.slots[0].prompt.endsWith(labels[4]));
+  assert.deepEqual(batches,[labels.slice(0,4),[labels[4]]]);
+  await act('setReferences',{choices:[choose(1,false),choose(5,true)]});
+  expected=[labels[0],...labels.slice(2,6)];
+  await act('optimize',{prompt:hand,suggestion:'拉远镜头'});
+  assert.ok(view.slots[0].prompt.endsWith(labels[5]));
+  assert.deepEqual(batches.at(-1),[labels[5]]);
+  await act('setReferences',{choices:[choose(3,false),choose(1,true)]});
+  versions[0]=6;
+  expected=[labels[6],labels[1],labels[2],labels[4],labels[5]];
+  await act('generate',{prompt:hand});
+  assert.equal(view.slots[0].prompt,hand);
+  assert.deepEqual(view.slots[0].refs,[ids[0],ids[1],ids[2],ids[4],ids[5]]);
+  assert.deepEqual(batches,[labels.slice(0,4),[labels[4]],[labels[5]],[labels[6]]]);
+  assert.deepEqual(compositions,['选题','反推','优化','出图']);
 });
 
 test('反推时本品资料更新，保留原稿和逐图分析并用新资料重组',async t=>{

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { exampleTitle, examplePoints, exampleDescription } from './fixtures/listing-material.js';
-import { archivedChanges, reviewOwnListing } from '../skills/case-library/category-review.js';
+import { archivedChanges, reviewOwnListing } from '../skills/case-library/scripts/category-review.js';
 
 test('入库建议保留适用条件，大段复盘单独压成短句，改稿和证据缺口保持原文', async () => {
   const responses = [
@@ -17,7 +17,7 @@ test('入库建议保留适用条件，大段复盘单独压成短句，改稿�
 });
 
 test('无快照旧回执遇到不同入库版本时，保存该栏缺口，保留正式库原文', async () => {
-  const {runCaseWorkflow} = await import('../skills/wo-mercado-workbench/case-actions.js');
+  const {runCaseWorkflow} = await import('../skills/wo-mercado-workbench/scripts/case-actions.js');
   const record = {id:'older',caseId:'own',kind:'own',ownVersion:'first',status:'已入库'};
   const book = {id:'project',project:{market:'BR',categoryId:'MLB1'},sheets:{案例引用:[record]}};
   await assert.rejects(runCaseWorkflow('caseReviewOwn',{recordId:record.id,stage:'title'},{
@@ -66,7 +66,7 @@ test('多栏事务及沿用版本号的修改均只核对文案变化，提示�
 });
 
 test('已同步的历史复盘补录每轮真实优化原话、前后版本与定稿，证据更新后只重算该栏目',async () => {
-  const {runCaseWorkflow} = await import('../skills/wo-mercado-workbench/case-actions.js');
+  const {runCaseWorkflow} = await import('../skills/wo-mercado-workbench/scripts/case-actions.js');
   const snapshot = {kind:'own',id:'own',versionId:'v4@6/p@3/d@4',title:'最终上线'};
   const receipt = {id:'receipt',caseId:'own',kind:'own',ownVersion:snapshot.versionId,status:'已入库',finalListing:snapshot};
   const history = [];
@@ -151,7 +151,7 @@ test('一键入库后逐栏复盘，同次重试不新增记录，改价和补�
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
   const { runCaseAction } = await import('../lib/case-library.js');
-  const { runCaseWorkflow } = await import('../skills/wo-mercado-workbench/case-actions.js');
+  const { runCaseWorkflow } = await import('../skills/wo-mercado-workbench/scripts/case-actions.js');
   const root = await mkdtemp(join(tmpdir(), 'wb-method-roundtrip-'));
   t.after(() => rm(root, {recursive:true,force:true}));
   const cases = (op, data) => runCaseAction(op, data, {casesDir:join(root,'cases'),previewDir:join(root,'previews')});
@@ -201,7 +201,7 @@ test('一键入库后逐栏复盘，同次重试不新增记录，改价和补�
 });
 
 test('项目复盘已保存时，品类方法论写入失败可单独重试', async () => {
-  const { runCaseWorkflow } = await import('../skills/wo-mercado-workbench/case-actions.js');
+  const { runCaseWorkflow } = await import('../skills/wo-mercado-workbench/scripts/case-actions.js');
   const snapshot = { id:'own', kind:'own', versionId:'t@2/b@3/d@4', title:'终稿' };
   const receipt = {id:'receipt', kind:'own', status:'已入库', caseId:snapshot.id, ownVersion:snapshot.versionId};
   const book = { id:'project', project:{market:'BR', categoryId:'MLB123', categoryName:'风扇'},

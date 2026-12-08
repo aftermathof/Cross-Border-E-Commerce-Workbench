@@ -9,7 +9,7 @@ import { createWorkbenchApp } from '../lib/workbench-app.js';
 import { runCaseAction } from '../lib/case-library.js';
 import { readProject } from '../lib/project-workbook.js';
 import { runWorkbenchCLI } from '../lib/workbench-cli.js';
-import { execute } from '../skills/wo-mercado-workbench/run.js';
+import { execute } from '../skills/wo-mercado-workbench/scripts/run.js';
 import { exampleDescription, exampleMapping, exampleTerm, exampleTitle } from './fixtures/listing-material.js';
 
 test('历史卖点打开即按已勾选和未勾选分组，切换后保留原组内顺序和证据', {
@@ -338,8 +338,8 @@ test(
           descriptionInput = material.points;
           if (++descCalls === 1) await firstDescription.promise;
           assert.equal(material.sellingCandidates.length, 6);
-          assert.equal(material.competitorDescriptions.length, 1);
-          assert.equal(material.competitorDescriptions[0].excerpt, 'Descrição do concorrente para uso diário.');
+          assert.equal(material.peerPassages.length, 1);
+          assert.equal(material.peerPassages[0].excerpt, 'Descrição do concorrente para uso diário.');
           return material.feedback
             ? { text: 'Secador de cabelo otimizado para uso diário. ' + exampleDescription.text, zh: '优化后的日常吹风机详细描述。' + exampleDescription.zh }
             : {...exampleDescription,used:selectedUse(material)};

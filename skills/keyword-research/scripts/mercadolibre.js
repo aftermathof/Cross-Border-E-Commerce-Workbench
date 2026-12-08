@@ -1,8 +1,8 @@
-import { navigate, waitForSearchResult } from '../../lib/browser.js';
-import { currentOffer, inPriceBand } from '../../lib/workbench-prices.js';
-import { oneLine, terms } from '../../lib/utils.js';
+import { navigate, waitForSearchResult } from '../../../lib/browser.js';
+import { currentOffer, inPriceBand } from '../../../lib/workbench-prices.js';
+import { oneLine, terms } from '../../../lib/utils.js';
 
-import { sites, marketplaceUrl, number, productDetails } from '../../lib/mercado-page.js';
+import { sites, marketplaceUrl, number, productDetails } from '../../../lib/mercado-page.js';
 export function salesSignals(subtitle, badges) {
   const match = subtitle.match(/(\d+(?:[.,]\d+)?)\s*(mil|millones?|milh(?:ão|ões))?\s+vendid[oa]s/iu);
   const factor = !match?.[2] ? 1 : match[2].toLowerCase() === 'mil' ? 1000 : 1_000_000;

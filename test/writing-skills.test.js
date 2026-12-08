@@ -5,6 +5,32 @@ import { evaluate as title } from '../skills/title-generation/scripts/validate.j
 import { evaluate as bullets, verifySpecifications } from '../skills/five-point-writing/scripts/validate.js';
 import { evaluate as detail } from '../skills/detailed-description/scripts/validate.js';
 
+import { readWritingSections, peerSections } from '../skills/competitor-analysis/scripts/listing-passages.js';
+
+test('超长栏目逐段读取，同一主题下每个商品和每段尾句均进入最终上下文', async () => {
+  const rows = Array.from({length:8}, (_,i)=>({id:'ml-'+i,平台:'美客多',页面要点:['要点'+i],
+    详细描述:('原文'+i).repeat(3300)+'第'+i+'件末句'}));
+  rows.push({id:'us',平台:'Amazon',页面要点:['真实美国站要点'],详细描述:'非采集栏目'});
+  const sections = peerSections(rows,'description','br');
+  assert.equal(sections.length,8);
+  assert.equal(peerSections(rows,'points','br').length,9);
+  const received = new Map();
+  let calls = 0;
+  const readings = await readWritingSections(sections,'excerpt','本品用途',async prompt=>{
+    calls++;
+    const {passages} = JSON.parse(prompt.split('\n').at(-1));
+    for (const part of passages) received.set(part.sourceId,(received.get(part.sourceId) || '')+part.text);
+    return {readings:passages.map(p=>({number:p.number,summary:'本段最后内容',quotes:[p.text.slice(-8)]}))};
+  });
+  assert.ok(calls>1);
+  for (const [i,row] of sections.entries()) {
+    assert.equal(received.get(row.sourceId),rows[i].详细描述);
+    assert.equal(readings[i].sourceId,row.sourceId);
+    assert.ok(readings[i].readings.at(-1).quotes[0].endsWith('第'+i+'件末句'));
+  }
+  await assert.rejects(readWritingSections(sections,'excerpt','商品',async()=>({readings:[]})),/未读完/);
+});
+
 test('新标题核对品名、选购需求及实际采用的场景短语',()=>{
   const material={product:{name:'Secador'},keywords:[{layer:'属性',placement:'标题'},{layer:'场景',placement:'标题'}]};
   assert.equal(title(exampleTitle,material).count,199);
@@ -133,7 +159,7 @@ test('标题和详情的初稿与优化按栏目读取迭代方法并按版本�
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
   const { createProject, commitProject } = await import('../lib/project-workbook.js');
-  const { execute } = await import('../skills/wo-mercado-workbench/run.js');
+  const { execute } = await import('../skills/wo-mercado-workbench/scripts/run.js');
   const root = await mkdtemp(join(tmpdir(), 'wb-category-methods-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const [stage, sheet, copy] of [['title','标题',exampleTitle], ['description','详细描述',exampleDescription]]) {
@@ -179,7 +205,7 @@ test('写作入口读取五点方法和模板，隔离旧批材料，错误引�
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
   const { createProject, commitProject } = await import('../lib/project-workbook.js');
-  const { execute } = await import('../skills/wo-mercado-workbench/run.js');
+  const { execute } = await import('../skills/wo-mercado-workbench/scripts/run.js');
   const root = await mkdtemp(join(tmpdir(), 'wb-copy-review-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   let book = await createProject({
@@ -202,6 +228,8 @@ test('写作入口读取五点方法和模板，隔离旧批材料，错误引�
       })),
       官网竞品: [
         { id: 'local', batch: book.project.batch, 商品ID: 'MLB100', 平台: '美客多', 页面要点: ['Ajuste o fluxo', 'Limpe a grade'] },
+        ...Array.from({length:6},(_,i)=>({id:'peer-'+i,batch:book.project.batch,商品ID:'MLB20'+i,平台:'美客多',
+          页面要点:['要点 A','要点 B','要点 C','要点 D','要点 E','完整原文'.repeat(120)+'末句-'+i]})),
         { id: 'old-rival', batch: 'old', 平台: '美客多', 页面要点: ['Old bullets'] }
       ],
       竞品分析: [
@@ -238,9 +266,10 @@ test('写作入口读取五点方法和模板，隔离旧批材料，错误引�
       }, {
         caseId: 'b', platform: 'mercadolibre', section: '页面要点', excerpt: 'Ajuste o ar\nLimpe após o uso'
       }]);
-      assert.deepEqual(material.competitorExamples, [{
-        productId: 'MLB100', platform: '美客多', bullets: ['Ajuste o fluxo', 'Limpe a grade']
-      }]);
+      assert.equal(material.peerPassages.length,7);
+      assert.equal(material.peerPassages.find(row=>row.sourceId==='local').excerpt,'Ajuste o fluxo\nLimpe a grade');
+      assert.ok(material.peerPassages.every(row=>row.section==='页面要点'));
+      assert.ok(material.peerPassages.find(row=>row.sourceId==='peer-5').excerpt.endsWith('完整原文'.repeat(120)+'末句-5'));
       assert.match(prompt, /每条写清一个不同的功能或使用条件/);
       assert.match(prompt, /pt-BR 发布稿.*1\.200,5 kg、1,3 kg/);
       assert.doesNotMatch(prompt, /Escolha entre três inclinações/);

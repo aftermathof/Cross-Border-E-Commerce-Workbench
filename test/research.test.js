@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { parseFile, parseSupplierFile } from '../skills/input-document/parser.js';
+import { parseFile, parseSupplierFile } from '../skills/input-document/scripts/parser.js';
 
 const require = createRequire(import.meta.url);
 const Zip = createRequire(require.resolve('mammoth'))('jszip');

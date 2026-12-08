@@ -1,9 +1,9 @@
-import { listingFacts } from '../../lib/listing-specifications.js';
-import { sellingConfirmationFacts, sellingProductFacts } from '../selling-point-candidates/scripts/extract.js';
-import { validateTitle } from '../title-generation/engine.js';
-import { identifierTerms } from '../../public/js/listing-identifiers.js';
-import { evaluate as validatePoints } from '../five-point-writing/scripts/validate.js';
-import { evaluate as validateDetails } from '../detailed-description/scripts/validate.js';
+import { listingFacts } from '../../../lib/listing-specifications.js';
+import { sellingConfirmationFacts, sellingProductFacts } from '../../selling-point-candidates/scripts/extract.js';
+import { validateTitle } from '../../title-generation/scripts/engine.js';
+import { identifierTerms } from '../../../public/js/listing-identifiers.js';
+import { evaluate as validatePoints } from '../../five-point-writing/scripts/validate.js';
+import { evaluate as validateDetails } from '../../detailed-description/scripts/validate.js';
 
 export function validateStoredCopy(book, stage, row) {
   const market = book.project.market.toLowerCase();

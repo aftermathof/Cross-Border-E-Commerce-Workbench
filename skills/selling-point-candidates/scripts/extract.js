@@ -7,6 +7,8 @@ import { isPriceDimension } from '../../../public/js/price-fields.js';
 import { usableReviewThemes, usableComparisons } from '../../review-analysis/scripts/passages.js';
 import { packBySize, evidenceExcerpts, scooterWheelDimension } from '../../competitor-analysis/scripts/evidence-packets.js';
 import { confirmedKeywordFacts } from '../../../public/js/keyword-number.js';
+import { peerSections } from '../../competitor-analysis/scripts/listing-passages.js';
+import { competitorReferences } from '../../../lib/competitor-archive.js';
 export { sellingConfirmationFacts };
 
 export function sellingProductFacts(book) {
@@ -74,22 +76,12 @@ function verifiedSellingCandidate(row) {
     row.verifiedDigest === proofDigest(row);
 }
 
-export function competitorBulletExamples(rows) {
-  return rows.flatMap(row => {
-    const raw = row.页面要点;
-    const bullets = (Array.isArray(raw) ? raw : text(raw).split(/\r?\n/u))
-      .map(text).filter(Boolean).slice(0, 7).map(point => point.slice(0, 250));
-    if (!bullets.length) return [];
-    return [{ productId: row.商品ID || row.id, platform: row.平台, title: row.标题, url: row.链接, bullets }];
-  });
-}
-
 async function auditSellingEvidence(rows,byFact,ask) {
   const accepted=[];
   for (const packet of packBySize(rows,r=>r.proof.length+r.point.length+r.feature.length,3600,8)) {
     const claims=packet.map((row,i)=>({number:i+1,point:row.point,feature:row.feature,benefit:row.benefit,scenario:row.scenario,
       proof:row.factQuotes.map(q=>({field:byFact.get(q.factId).field,question:byFact.get(q.factId).supplierQuestion,quote:q.quote}))}));
-    const verdict=await ask('核验候选卖点与本品原文。只根据每项给出的本品引文及对应的供应商问题，逐项检查功能、使用条件和收益。语义等价或可直接得出的操作收益可通过；凭空增加的功能、比较、承诺、性能或不符工况的说法应剔除。同时检查该项是否提供确定功能、能直接完成的操作或对使用有价值的参数。声称随箱配备某件物品时，引文须能证明当前规格包含它，单凭兼容或另购说明不通过。仅描述壳色、解释型号、帮助核实规格或避免买错的条目不通过。行业标配的例行操作（如收纳时锁摆锤）不通过。只有抽象功能名、读后仍不知道最终能做成什么的条目也不通过。已确认的数量、容量或高度能解释使用差异时应具体写出。返回 {"supported":[通过项的整数序号]}，无可用项返回空数组。\n'+JSON.stringify(claims),'正在核验候选卖点的本品依据');
+    const verdict=await ask('核验候选卖点与本品原文。只根据每项给出的本品引文及对应的供应商问题，逐项检查功能、使用条件和收益。语义等价或可直接得出的操作收益可通过；凭空增加的功能、比较、承诺、性能或不符工况的说法应剔除。同时检查该项是否提供确定功能、能直接完成的操作或对使用有价值的参数。声称随箱配备某件物品时，引文须能证明当前规格包含它，单凭兼容或另购说明不通过。仅描述壳色、解释型号、帮助核实规格或避免买错的条目不通过。行业标配的例行操作（如收纳时锁摆锤）不通过。只有抽象功能名、读后仍不知道最终能做成什么的条目也不通过。仅报容量而没有操作收益的卖点不通过。使用时长必须由本品原文直接支持，保留模式、单块或合计等条件。返回 {"supported":[通过项的整数序号]}，无可用项返回空数组。\n'+JSON.stringify(claims),'正在核验候选卖点的本品依据');
     if (!Array.isArray(verdict?.supported) || verdict.supported.some(n=>!Number.isInteger(n) || n<1 || n>packet.length))
       throw Error('卖点核验未返回有效的条目编号，请重试。');
     accepted.push(...packet.filter((_,i)=>verdict.supported.includes(i+1)));
@@ -249,7 +241,31 @@ async function completeProposals(proposals, inputs, ask) {
   return completed;
 }
 
-export async function prepareSellingCandidates(book, ask) {
+function peerPassagePackets(pages) {
+  const parts = pages.flatMap(page => {
+    const excerpts = page.excerpt.match(/[\s\S]{1,12000}/gu);
+    if (excerpts.length === 1) return [page];
+    return excerpts.map((excerpt, i) => ({...page, part:i+1, parts:excerpts.length, excerpt}));
+  });
+  return packBySize(parts, part => JSON.stringify(part).length, 15000);
+}
+
+async function rankSellingPackets(rows, ask) {
+  if (rows.length < 2) return rows;
+  const candidates = rows.map(({themeKey, point, benefit, proof, reason, priority}, i) =>
+    ({number:i+1, themeKey, point, benefit, proof, reason, priority}));
+  const result = await ask('综合各批已核验的候选卖点。每个购买问题和实际收益相同的候选归到一组，组内把条件更清楚、本品依据更直接的一项放在首位。独立需求各自成组。按购买影响和证据强度排列各组，后批的新需求同样参与排序。每个输入编号都必须出现且仅出现一次。返回 {"groups":[[编号,同组编号],[编号]]}。\n'+JSON.stringify(candidates), '正在综合各批候选卖点');
+  const groups = result?.groups;
+  const numbers = Array.isArray(groups) ? groups.flat() : [];
+  if (numbers.length !== rows.length || new Set(numbers).size !== rows.length ||
+      numbers.some(n => !Number.isInteger(n) || n < 1 || n > rows.length) ||
+      groups.some(group => !Array.isArray(group) || !group.length)) {
+    throw Error('跨批卖点排序未覆盖全部已核验的候选，请重试。');
+  }
+  return groups.map(([number]) => rows[number-1]);
+}
+
+export async function prepareSellingCandidates(book, ask, {force = false} = {}) {
   const batch = book.project.batch;
   const prior = scopeRows(book, '卖点提取');
   const { facts, questions } = splitProductInputs([...sellingProductFacts(book),...sellingConfirmationFacts(prior)]);
@@ -306,8 +322,9 @@ export async function prepareSellingCandidates(book, ask) {
       boundary: r.boundary
     }))
   };
-  const signature = digest(['selling-evidence-v4',batch, inputs]);
-  if (book.project.sellingContext === signature) return null;
+  const pages = peerSections(competitorReferences(book).map(({row}) => row), 'selling', book.project.market);
+  const signature = digest(['selling-evidence-v6',batch, inputs, pages]);
+  if (!force && book.project.sellingContext === signature) return null;
   const [mappingPrompt, template] = await Promise.all(
     ['../prompts/painpoint-mapping-prompt.md', '../templates/extraction.json'].map((f) =>
       readFile(new URL(f, import.meta.url), 'utf8')
@@ -316,10 +333,11 @@ export async function prepareSellingCandidates(book, ask) {
   const retainedChoices=sellingOptions(prior,facts).filter(row=>row.manual || historicalSellingClaim(row));
   const retainedTopics=retainedChoices.map(row=>row.point);
   const proposals = [];
+  let packetCount = 0;
   if (facts.length) {
     const compactFacts=[];
     for(const f of inputs.facts) {
-      const segments=await evidenceExcerpts([f.value],book.project.name+' · '+f.field+' · 如有配件清单，保留当前规格的随附或另购原句及对应数量',ask,Math.max(300,Math.floor(6000/facts.length)));
+      const segments=await evidenceExcerpts([f.value],book.project.name+' · '+f.field+' · 保留买家能感知的使用结果、工作时长及对应工况；如有配件清单，保留当前规格的随附或另购原句及对应数量',ask,Math.max(300,Math.floor(6000/facts.length)));
       if (segments.length) compactFacts.push({...f,value:segments.join('\n')});
     }
     const usedReviews=new Set();
@@ -329,14 +347,19 @@ export async function prepareSellingCandidates(book, ask) {
       return {comparison,reviewThemes};
     });
     for(const theme of inputs.reviewThemes.filter(t=>!usedReviews.has(t.id))) evidence.push({reviewThemes:[theme]});
-    const packets=packBySize(evidence,r=>JSON.stringify(r).length,5500,10);
-    if (!packets.length) packets.push([]);
-    for(const packet of packets) {
-      const material={...inputs,facts:compactFacts,comparisons:packet.flatMap(p=>p.comparison || []),
-        reviewThemes:[...new Map(packet.flatMap(p=>p.reviewThemes).map(r=>[r.id,r])).values()]};
-      let page=0,more;
+    const comparisonsByPacket=packBySize(evidence,r=>JSON.stringify(r).length,5500,10);
+    const passagesByPacket=peerPassagePackets(pages);
+    packetCount=Math.max(1, comparisonsByPacket.length, passagesByPacket.length);
+    for(let i=0; i<packetCount; i++) {
+      const packet=comparisonsByPacket[comparisonsByPacket.length === 1 ? 0 : i] || [];
+      const peerPassages=passagesByPacket[passagesByPacket.length === 1 ? 0 : i] || [];
+      const comparisons = packet.flatMap(p => p.comparison || []);
+      const reviewThemes = [...new Map(packet.flatMap(p => p.reviewThemes).map(r => [r.id,r])).values()];
+      const material = {...inputs, facts:compactFacts, comparisons, reviewThemes, peerPassages};
+      const covered = new Set(retainedTopics);
+      let more;
       do {
-        const input={...material,alreadyCovered:[...new Set([...retainedTopics,...proposals.map(r=>r.themeKey)])]};
+        const input={...material,alreadyCovered:[...covered]};
         const prompt=[mappingPrompt,'提取本批卖点候选。每次至多 5 条新购买需求，按优先级排序，字段各用一句短话。若此批仍有证据支持其他不同需求，hasMore 填 true。alreadyCovered 含保留的手工卖点和已覆盖的主题。同一部件做同一件事只保留一条，换个场景或措辞也不重复。',template,JSON.stringify(input)].join('\n\n');
         let result=await ask(prompt);
         const chinese=result=>Array.isArray(result?.candidates) && result.candidates.every(r=>!r?.point ||
@@ -352,8 +375,11 @@ export async function prepareSellingCandidates(book, ask) {
             return quote && compactFacts.some(f=>f.id===id && f.value.includes(quote));
           }) && !input.alreadyCovered.some(t=>key(t)===key(r?.themeKey)) &&
           !scooterWheelDimension(book.project.name,'',[r.themeKey,r.feature,r.point,r.userQuestion].join(' ')));
-        proposals.push(...await completeProposals(fresh,material,ask));
-        more=result.hasMore===true && fresh.length>0 && ++page<4 && proposals.length<20;
+        const completed=await completeProposals(fresh,material,ask);
+        const previousSize=covered.size;
+        for (const row of completed) covered.add(row.themeKey);
+        proposals.push(...completed);
+        more=result.hasMore===true && covered.size>previousSize;
       } while(more);
     }
   }
@@ -435,7 +461,7 @@ export async function prepareSellingCandidates(book, ask) {
       a.rank - b.rank
   );
   const accepted=await auditSellingEvidence(rows,byFact,ask);
-  const fresh=deduplicate(accepted);
+  const fresh=deduplicate(packetCount>1 ? await rankSellingPackets(accepted,ask) : accepted);
   let lastRank=prior.filter(row=>!row.retired).reduce((max,row)=>Math.max(max,Number(row.rank)||0),0);
   for (const row of fresh) {
     const old=byId.get(row.id);

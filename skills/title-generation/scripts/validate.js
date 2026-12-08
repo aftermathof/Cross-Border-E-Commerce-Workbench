@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { validateTitle } from '../engine.js';
+import { validateTitle } from './engine.js';
 import { verifySpecifications } from '../../../lib/listing-specifications.js';
 import { countChars, oneLine } from '../../../lib/utils.js';
 import { canUseInListing } from '../../keyword-research/scripts/terms.js';

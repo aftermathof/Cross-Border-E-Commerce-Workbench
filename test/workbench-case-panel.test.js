@@ -8,7 +8,7 @@ import { launchEgoTestBrowser } from './fixtures/ego-browser.js';
 import { createWorkbenchApp } from '../lib/workbench-app.js';
 import { createProject, commitProject, readProject } from '../lib/project-workbook.js';
 import { runCaseAction } from '../lib/case-library.js';
-import { execute } from '../skills/wo-mercado-workbench/run.js';
+import { execute } from '../skills/wo-mercado-workbench/scripts/run.js';
 import { confirmedOwnListing, matchesArchivedCopy } from '../public/js/case-panel.js';
 
 test('即使版本号沿用，已入库标记也要求三栏与入库原文逐项相同', () => {

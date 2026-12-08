@@ -8,7 +8,7 @@ import { launchEgoTestBrowser } from './fixtures/ego-browser.js';
 import { createWorkbenchApp } from '../lib/workbench-app.js';
 import { createProject, commitProject, readProject } from '../lib/project-workbook.js';
 import { runCaseAction } from '../lib/case-library.js';
-import { execute } from '../skills/wo-mercado-workbench/run.js';
+import { execute } from '../skills/wo-mercado-workbench/scripts/run.js';
 import { archiveDisplayMessage, competitorBadge } from '../public/js/review-receipt.js';
 
 test('历史入库状态只展示仍在库的栏目，旧版操作结果保留失败原因',()=>{

@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
-import { numberedSupplierQuestions, pendingSupplierReplies, supplierQuestionHistory, supplierQuestionText } from '../../public/js/supplement-questions.js';
-import { packBySize } from '../competitor-analysis/scripts/evidence-packets.js';
+import { numberedSupplierQuestions, pendingSupplierReplies, supplierQuestionHistory, supplierQuestionText } from '../../../public/js/supplement-questions.js';
+import { packBySize } from '../../competitor-analysis/scripts/evidence-packets.js';
 import { parseSupplierFile } from './parser.js';
 import { questionnaireSections } from './supplier-sections.js';
 
@@ -45,7 +45,7 @@ function collectMatches(result, questions, document, file, candidates, conflicts
 export async function importSupplierReplies(book, upload, ask, progress) {
   const numbered = numberedSupplierQuestions(book);
   if (!numbered.length) throw Error('当前批次没有待补资料的问题。');
-  const instructions = await readFile(new URL('./references/supplier-matching.md',import.meta.url),'utf8');
+  const instructions = await readFile(new URL('../references/supplier-matching.md',import.meta.url),'utf8');
   const items = numbered.map(({row,number})=>({number,field:row.field,question:supplierQuestionText(row)}));
   const retired = supplierQuestionHistory(book).filter(({row})=>row.superseded).map(({row})=>({
     field:row.field,question:supplierQuestionText(row),originalQuestion:row.supplierQuestion
