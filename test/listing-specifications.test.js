@@ -201,6 +201,40 @@ test('写作保存前反馈冲突，校正后生成一版，连续失败保留�
   for (const sheet of ['详细描述','版本记录','案例引用']) assert.deepEqual(reopened.sheets[sheet],saved.sheets[sheet]);
 });
 
+test('墨西哥详情按手改中文生成只读译文，失败不改稿，确认只接受对应版本', async t => {
+  const root = await mkdtemp(join(tmpdir(),'wb-description-mx-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  let book = await createProject({market:'mx',category:'MLM4597',name:'样品',price:99,projectsDir:root});
+  book = await commitProject(book.file,{expectedRevision:book.revision,project:{flow:'description'},
+    stages:{keywords:{status:'confirmed'},title:{status:'confirmed'},selling:{status:'confirmed'},
+      points:{status:'confirmed'},description:{status:'draft',inputs:['五点:current']}},
+    append:{五点:[{id:'current',...examplePoints}],详细描述:[{id:'current',version:'zh1',zh:'中文初稿。',text:''}],
+      案例引用:[{id:'citation',stage:'description',version:'zh1',pointId:'p1',caseId:'c1'}]}});
+  const run = (action, data, ask) => execute({action, file:book.file,root,
+    data:{stage:'description',expectedRevision:book.revision,...data}},null,{ask});
+  await assert.rejects(run('confirm',{}), /生成翻译/);
+  const zh = '先将头发分区。\n\n从后颈开始吹干。';
+  const request = {descriptionMode:'translate', zh};
+  await assert.rejects(run('write',request,async()=>({translations:['Falta un párrafo.']})), /翻译未通过/);
+  assert.equal((await readProject(book.file)).revision,book.revision);
+  const translations = ['Divide el cabello en secciones.', 'Empieza a secarlo por la nuca.'];
+  book = await run('write',request,async prompt=>{
+    assert.match(prompt,/墨西哥西班牙语（es-MX）/);
+    assert.ok(prompt.includes(JSON.stringify(zh.split('\n\n'))));
+    return {translations,zh:'不能覆盖原稿。'};
+  });
+  const row = book.sheets.详细描述.find(r=>r.id==='current');
+  assert.equal(row.zh,zh);
+  assert.equal(row.text,translations.join('\n\n'));
+  assert.ok(book.sheets.案例引用.some(r=>r.version===row.version && r.pointId==='p1'));
+  await assert.rejects(run('confirm',{zh:'手动又改了一次。'}),/重新生成翻译/);
+  await run('confirm',{zh});
+  const saved = await readProject(book.file);
+  assert.equal(saved.stages.description.status,'confirmed');
+  assert.equal(saved.project.flow,'complete');
+  assert.deepEqual(saved.sheets.详细描述.find(r=>r.id==='current'),row);
+});
+
 test('工作距离、精度与三脚架高度按各自的参数核对', () => {
   const facts = [{field:'本品资料',value:'Distância máxima de medição: 30 m\nPrecisão do laser: 2 mm'},
     {field:'用户核实的关键词',value:'1.2 米三脚架'}];

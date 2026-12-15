@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline';
+import { useParentScheduler } from '../../../lib/model-queue.js';
 import { readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 const dir = process.argv[2];
@@ -27,6 +28,7 @@ async function execute() {
   };
 }
 if (process.send) {
+  if (process.argv.includes('--parent-model-queue')) useParentScheduler();
   await execute();
   // Flush IPC after the receipt is durable. A shared CDP socket can keep this worker alive.
   await new Promise((resolve, reject) => process.send({finished:true}, error => error ? reject(error) : resolve()));

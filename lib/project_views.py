@@ -1564,8 +1564,18 @@ def read(wb,state,fail,version=LAYOUT_VERSION):
             sheets[group] = [row for row in merged if row is not None] + list(visible)
     if version in KEYWORD_ORDER_LAYOUTS:
         # Restore storage order after reading the sorted presentation, including hidden history.
-        edited = {row["id"]:row for row in sheets["关键词"]}
-        sheets["关键词"] = [edited.pop(row["id"]) for row in state["sheets"]["关键词"] if row["id"] in edited] + list(edited.values())
+        original_ids = {row["id"] for row in state["sheets"]["关键词"]}
+        edited = {}
+        inserted = []
+        for row in sheets["关键词"]:
+            if row["id"] not in original_ids:
+                inserted.append(row)
+                continue
+            # Keep new Excel rows next to their following anchor without reordering old records.
+            edited[row["id"]] = [*inserted, row]
+            inserted = []
+        sheets["关键词"] = [item for row in state["sheets"]["关键词"]
+                            for item in edited.get(row["id"], [])] + inserted
     if version in COPY_HISTORY_LAYOUTS:
         # The copy view is newest first; workbook sorting must not revise typed rows.
         for group in COPY_POSITIONS:

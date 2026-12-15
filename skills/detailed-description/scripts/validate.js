@@ -30,6 +30,28 @@ export function verifyDescriptionLanguage(text, market) {
   }
 }
 
+function checkPlainText(value) {
+  if (/<\/?[a-z][^>]*>|https?:\/\/|www\.|\[[^\]]+\]\([^)]*\)/iu.test(value))
+    throw Error('详细描述应为可发布的纯文本，请移除 HTML、链接和编辑标记。');
+  if (containsEvidenceNote(value)) throw Error('发布稿请直接写有依据的规格和使用结果，将资料缺口留在内部底稿。');
+}
+
+export function chineseDraft(raw, material = {}) {
+  const zh = text(raw.zh);
+  if (!zh) throw Error('请填写详细描述的中文稿。');
+  const parts = paragraphs(zh);
+  const seen = new Set();
+  for (const part of parts) {
+    if (!/\p{Script=Han}/u.test(part)) throw Error('请用中文填写每段详细描述。');
+    checkPlainText(part);
+    if (seen.has(part.trim())) throw Error('详细描述存在重复段落。');
+    seen.add(part.trim());
+    if (material.facts) verifySpecifications({text:'', zh:part}, {...material, preserveUnits:true});
+  }
+  // Workbook updates merge fields, so explicitly clear any previous translation.
+  return {text:'', zh};
+}
+
 export function evaluate(raw, material = {}) {
   let sections = raw.sections;
   if (sections === undefined) {
@@ -50,12 +72,10 @@ export function evaluate(raw, material = {}) {
     ) {
       throw Error('请逐段填写当地语言正文和对应的中文。');
     }
-    if ([local, chinese].some((v) => /<\/?[a-z][^>]*>|https?:\/\/|www\.|\[[^\]]+\]\([^)]*\)/iu.test(v))) {
-      throw Error('详细描述应为可发布的纯文本，请移除 HTML、链接和编辑标记。');
-    }
+    checkPlainText(local);
+    checkPlainText(chinese);
     if (paragraphs(local).length !== 1 || paragraphs(chinese).length !== 1)
       throw Error('每个结构项须对应一组双语段落。');
-    if ([local, chinese].some(containsEvidenceNote)) throw Error('发布稿请直接写有依据的规格和使用结果，将资料缺口留在内部底稿。');
     validateListingNumbers(local, material.market);
     if (material.facts) verifySpecifications({text:local, zh:chinese}, {
       ...material, preserveUnits:true, checkTranslation:true

@@ -155,17 +155,17 @@ export async function classifyReferences({references,onProgress},run) {
       for (let start=0; start<references.length; start+=batchSize) {
         const ready = [];
         report('reading');
-        for (const [i,ref] of references.slice(start,start+batchSize).entries()) {
+        const loadedFiles = await Promise.all(references.slice(start,start+batchSize).map(async (ref,i)=>{
           try {
             const file = await referenceAttachment(ref.url,temp,'reference-'+(start+i+1),ref.bytes);
-            ready.push({id:ref.id,slot:slots[ready.length],file});
             loaded++;
+            return {id:ref.id,file};
           } catch (error) {
             rows.push({id:ref.id,readError:error.message});
             failed++;
-          }
-          report('reading');
-        }
+          } finally { report('reading'); }
+        }));
+        for (const file of loadedFiles) if (file) ready.push({...file,slot:slots[ready.length]});
         if (!ready.length) continue;
         report('analyzing',ready.length);
         const labels = ready.map(({slot,file})=>slot+' = '+basename(file)).join('，');
@@ -232,19 +232,12 @@ function checkedTopic(result,prior,options) {
   if (!validConflict(result,prior) || !['topic','evidence','reason'].every(key=>typeof result[key]==='string'))
     throw Error('模型返回的选题或冲突图位无效，请重试。');
   const {conflictIndex} = result;
-  const topic = result.topic.trim(), evidence = result.evidence.trim(), reason = result.reason.trim();
-  if (conflictIndex && !reason || !topic && !reason || topic && !evidence)
-    throw Error('模型缺少本品证据或未说明无法选题的原因。');
-  if (conflictIndex) return {topic:'',evidence:'',reason,conflictIndex};
+  const topic = result.topic.trim(), evidence = result.evidence.trim();
+  if (conflictIndex || !topic) return {topic:'',evidence:'',reason:'',conflictIndex};
   const points = options.project.sellingPoints || [];
-  const n = result.sellingPointNumber;
-  if (!topic || (!points.length && !n)) return {topic,evidence,reason,conflictIndex};
-  const needsPoint = options.category==='用户体验' || (options.category==='产品展示' && [4,5].includes(options.index));
-  if (!Number.isInteger(n) || n<0 || n>points.length || (needsPoint && !n))
-    throw Error('本图选题未对应当前项目入选卖点，请重新生成。');
-  const point = points[n-1];
+  const point = points[result.sellingPointNumber-1];
   const basis = point ? [point.point,point.scenario,point.imageModule,point.benefit,evidence].filter(Boolean).map(value=>String(value).replace(/。+$/u,'')) : [evidence];
-  return {topic,evidence:[...new Set(basis)].join('。'),reason,conflictIndex};
+  return {topic,evidence:[...new Set(basis)].join('。'),reason:'',conflictIndex};
 }
 
 export async function planTopic(options,run) {
@@ -264,22 +257,19 @@ export async function planTopic(options,run) {
     const designSummary = summarizeSelectedDesignRefs(cappedRefs, designs, focus);
     const request=[
       purposeRule(options),detail ? detailInstructions+' 有主题时 topic 明确写出主体和具体部位。' : '',
-      '结合当前图位任务、已确认的链接文案和本批调研，选择与主参考展示机制匹配的购买问题。对比图的 evidence 同时写清主参考分区、各组格数和必须画出的效果。topic 用简短中文属性名、购买问题或使用任务命名。同义词、不同语言和不同画法先归一，再逐一与 prior 核对。图 4 与图 5 讲两个独立卖点。',
-      options.reusingDraft ? '忽略上次保存的稿件，按当前图位任务和主参考从头选题。' : '用户本次手写了具体主题时，核验它回答的购买问题和本品依据。仅给出拍摄要求时，按图位任务与研究材料选题。',
-      'sellingPointNumber 返回本张主卖点在 sellingPoints 中的 number。已有入选卖点时，用户体验图与第 4、5 张产品展示图必须选一项。其他图位优先匹配，纯清单、参数或无对应项时填 0。冲突或无选题填 0。主卖点决定画面焦点，按 scenario、buyer、imageModule、benefit 设计可见结果。',
-      'evidence 写出支持主题的本品事实及可见结果。配件介绍查随售清单与部件，参数展示查规格和注意事项。评论、社媒和竞品用来发现任务和取舍。本品功能、数字和适用条件须用 facts、实拍与 userSpecifications 核实。',
-      '独特且有据时返回 topic、evidence、conflictIndex=0；重复时返回空 topic 和 evidence，conflictIndex 指出冲突的图号，reason 简述重复点；无法判定、证据不足或没有新维度时返回空 topic 和 evidence，conflictIndex=0，以 reason 说明。不要为了凑张数硬找理由。',
+      '按主参考图实际展示的内容选题，优先遵从用户本次手写要求。topic 用简短中文命名。与 prior 核对是否已有同一主题，图 4 与图 5 讲两个独立卖点。',
+      'evidence 记录参考图的可见画法和结果。对比图逐区列出分区、格数、标签和效果。sellingPointNumber 可选用与画面对应的本品卖点编号，没有就填 0。',
+      '本轮只做参考图选题，不审核本品是否具备图示参数、模式、功能或切换方式，不要求补证，不输出资料缺口。找到与既有图位明确重复的主题时，以 conflictIndex 指出图号，其余返回 conflictIndex=0。reason 留空。',
+      options.reusingDraft ? '忽略上次保存的稿件，按当前图位任务和主参考从头选题。' : '',
       own.length?'附件是共用的上传素材。独立 Logo 只作首图标识素材，不属于随售物。':'本次无本品实拍。',
       `已选设计参考图（${cappedRefs.length} 张，以第 1 张为主参考${focus ? '；次图参考点：' + focus : ''}）的完整 image-prompt-reverse 逆向结果：` + JSON.stringify(designSummary),
-      workflow,requirements,assignment,cover,brief,comparisonGuide(options.category,designSummary[0]?.observation),JSON.stringify({currentTopic:options.reusingDraft?'':topic,currentPrompt:options.reusingDraft?'':prompt,savedEvidence:options.reusingDraft?'':evidence,suggestion:options.suggestion,secondaryRefFocus:focus}),ignoreInstructions,slotLogoRule(options.index,options.category)
+      workflow,requirements,assignment,cover,brief,comparisonGuide(options.category,designSummary[0]?.observation,true),JSON.stringify({currentTopic:options.reusingDraft?'':topic,currentPrompt:options.reusingDraft?'':prompt,savedEvidence:options.reusingDraft?'':evidence,suggestion:options.suggestion,secondaryRefFocus:focus}),ignoreInstructions,slotLogoRule(options.index,options.category)
     ].join('\n');
     let result=await analyze(own,request);
     if(detail && result?.topic && detailFaults(result,true).length)
       result=await analyze(own,request+'\n上次选题偏离细节任务，请按主参考重新选择具体部位。');
     const chosen=checkedTopic(result,prior,options);
-    if(detail && chosen.topic){
-      const faults=detailFaults(result,true);
-      if(faults.length) throw Error(faults[0]);
+    if(detail && chosen.topic && !detailFaults(result,true).length){
       chosen.evidence=[result.evidence.trim(),'主体与特写：'+[result.subject,...result.parts,result.mapping].join('；')].join('。');
     }
     return chosen;

@@ -123,28 +123,26 @@ test('filterOwnPhotosForSlot 副图排除独立 Logo，第 1 张主图和第 6 �
   assert.deepEqual(kitSlot.selected, ['front.png', 'kit.png'], '第 6 张（完整产品与配件介绍）应自动纳入全套清单图并排除独立 Logo');
 });
 
-test('主图的实拍以 Logo 开头时，质检仍对照所有选图检查整套商品', async t => {
+test('主图实拍以 Logo 开头时仍携带整套商品实拍直接出图', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'wb-qa-kit-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
   const ownPhotos = ['logo.png','box.png'].map(name => join(dir,name));
   await Promise.all(ownPhotos.map(file => writeFile(file,pixel)));
-  let qa;
+  const calls = [];
   await generateImage({
     index:1,category:'主图',project:{name:'成套工具',market:'BR'},directory:dir,ownPhotos,
     ownPhotoMeta:{'logo.png':{role:'brand_logo'},'box.png':{role:'kit_overview'}},
-    prompt:'主机和全套配件同框。',enableQa:true,onQa(report) { qa = report; }
+    prompt:'主机和全套配件同框。'
   }, async (op,{images,prompt,cwd})=>{
-    if (op === 'render') {
-      const out = join(cwd,'candidate.png');
-      await writeFile(out,pixel);
-      return {directory:cwd,file:out};
-    }
-    const reference = await readFile(images[0]);
-    assert.ok(reference.readUInt32BE(16) > 2, '质检须读取合并实拍，而非首张 Logo');
-    assert.doesNotMatch(prompt, /是否只呈现本品 Logo|本图只展示独立 Logo/);
-    return {poseAndScaleChanged:true,productFidelity:true,noContamination:true,compositionClean:true,issues:[],retryHint:''};
+    calls.push(op);
+    assert.equal(op,'render');
+    assert.equal(images.length,2);
+    assert.match(prompt,/主机和全套配件同框/);
+    const out=join(cwd,'candidate.png');
+    await writeFile(out,pixel);
+    return {directory:cwd,file:out};
   });
-  assert.equal(qa?.passed,true);
+  assert.deepEqual(calls,['render']);
 });
 
 test('直传所选参考时缺失主图不可把次图递补为主图', async t => {
@@ -173,7 +171,7 @@ test('buildRenderDirective 区分商品实拍、设计参考和执行稿', () =>
   assert.match(dual, /Image 3 is a SECONDARY DESIGN REFERENCE — borrow ONLY the user-specified aspect \(borrow only the bottom callout inset boxes\)/);
 });
 
-test('generateImage 剥离 SKILL.md 全文、隔离副图 Logo、透传次图参考点与自动 Vision QA 复拍 1 次', async t => {
+test('generateImage 剥离 SKILL.md 全文、隔离副图 Logo、透传次图参考点且只出图一次', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'wb-render-qa-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const front = join(dir, 'front.png');
@@ -185,8 +183,6 @@ test('generateImage 剥离 SKILL.md 全文、隔离副图 Logo、透传次图参
     { id: 'd2', bytes: pixel }
   ];
   let renders = 0;
-  let qas = 0;
-  let capturedQa = null;
 
   const name = await generateImage({
     index: 4,
@@ -200,21 +196,11 @@ test('generateImage 剥离 SKILL.md 全文、隔离副图 Logo、透传次图参
     designRefMode: 'all_selected',
     topic: '贴砖对缝',
     prompt: '35mm 镜头从右后侧 30° 实拍激光水平仪在墙砖施工中投射绿光水平与竖直线，机身高度约 1.5 块砖高。',
-    enableQa: true,
-    onQa(report) { capturedQa = report; }
   }, async (op, req) => {
     if (op === 'render') {
       renders++;
       assert.doesNotMatch(req.prompt, /黑柄折叠刷/, 'render 不再透传 SKILL.md 全文');
       assert.doesNotMatch(req.prompt, /生图全局要求/, 'render 不再透传 SKILL.md 全文');
-      if(renders===2){
-        assert.match(req.prompt,/Edit image 1 in place/);
-        assert.match(req.prompt,/35° 右后侧/);
-        assert.equal(basename(req.images[0]),'qa-candidate-0.png');
-        const out=join(req.cwd,'second.png');
-        await writeFile(out,pixel);
-        return {file:out,directory:req.cwd};
-      }
       assert.match(req.prompt, /有限视角自动三维推断（直接通过，无需人工确认）/);
       assert.match(req.prompt, /人物、服装、场景、动作、结果及.*文案以执行提示词和本品实拍为准/);
       assert.match(req.prompt, /只借鉴次图的右侧圆形局部特写小窗/);
@@ -227,39 +213,10 @@ test('generateImage 剥离 SKILL.md 全文、隔离副图 Logo、透传次图参
       await writeFile(out, pixel);
       return { file: out, directory: req.cwd };
     }
-    assert.equal(op, 'analyze');
-    if(req.agent==='director'){
-      assert.match(req.prompt,/35° 右后侧/);
-      return {prompt:'改用 35° 右后侧中远景重拍机身'};
-    }
-    qas++;
-    assert.equal(req.images.length, 4);
-    assert.match(req.prompt,/只借鉴次图的右侧圆形局部特写小窗/);
-    if (qas === 1) {
-      return {
-        poseAndScaleChanged: false,
-        productFidelity: true,
-        noContamination: true,
-        compositionClean: true,
-        issues: ['产品角度接近原实拍平移'],
-        retryHint: '请改用 35° 右后侧中远景重拍机身'
-      };
-    }
-    return {
-      poseAndScaleChanged: true,
-      productFidelity: true,
-      noContamination: true,
-      compositionClean: true,
-      issues: [],
-      retryHint: ''
-    };
+    assert.fail('不应调用 '+op);
   });
-
   assert.match(name, /^image-4-/);
-  assert.equal(renders, 2, 'QA 未通过应自动复拍 1 次');
-  assert.equal(qas, 2);
-  assert.equal(capturedQa.passed, true);
-  assert.equal(capturedQa.retried, true);
+  assert.equal(renders,1);
 });
 
 test('derivePrompt 借鉴主图设计，次图按指定设计点融入（上限 2 张并缓存）', async t => {
@@ -297,7 +254,7 @@ test('derivePrompt 借鉴主图设计，次图按指定设计点融入（上限 
     assert.match(req.prompt, /精选单图逆向/);
     return { prompt: '高度模仿精选单图的微距商业实拍中文提示词。' };
   });
-  assert.equal(singleCalls, 3);
+  assert.equal(singleCalls, 2);
   assert.match(soloDraft.prompt, /高度模仿/);
 
   // Case 2: Dual references (3 passed, strictly capped at 2) + secondaryRefFocus + caching
@@ -350,7 +307,7 @@ test('derivePrompt 借鉴主图设计，次图按指定设计点融入（上限 
     return { prompt: '第 6 张完整产品与配件介绍中文提示词，逐件标注配件文字并配细节放大引出支线。' };
   });
 
-  assert.equal(dualCalls, 3);
+  assert.equal(dualCalls, 2);
   assert.equal(saved.length, 2, '至多 2 张参考图的完整逆向结果应缓存保存');
   assert.match(draft.prompt, /配件/);
 
@@ -378,7 +335,7 @@ test('derivePrompt 借鉴主图设计，次图按指定设计点融入（上限 
     assert.match(req.prompt, /复用缓存次图参考点/);
     return { prompt: '复用缓存逆向提示词生成的完整中文提示词。' };
   });
-  assert.equal(cachedCalls, 2, '已缓存完整逆向提示词应直接复用');
+  assert.equal(cachedCalls, 1, '已缓存完整逆向提示词应直接复用');
 });
 
 test('后端 API 去掉打标与分镜，强制每类参考图上限 2 张、支持主次顺序对调与次图参考点透传', async t => {
@@ -702,7 +659,6 @@ test('generateImage 当多张本品实拍+2 张设计参考总数超过 3 张时
     designRefMode: 'all_selected',
     prompt: '货架主图完整展示主机及全套配件。'
   }, async (op, req) => {
-    if(req.agent==='image-reviewer') return {poseAndScaleChanged:true,productFidelity:true,noContamination:true,compositionClean:true,issues:[],retryHint:''};
     assert.equal(op, 'render');
     assert.equal(req.images.length, 3, 'ImagePaths 严格 <= 3');
     assert.equal(req.productCount, 1);

@@ -21,6 +21,33 @@ const slotsFixture = () => Array.from({ length: 9 }, (_, i) => ({
 }));
 const stageSeconds = page => page.$eval('.image-classification-stage', el => Number(/已用\s*(\d+)\s*秒/.exec(el.textContent || '')?.[1] ?? -1));
 
+test('生图项目卡片分别计数，保留上次确认稿，未确认预览不计入', {
+  skip: process.env.WORKBENCH_EGO_TEST !== '1'
+}, async t => {
+  const {page,origin} = await openTestPage(t);
+  const projects = ['甲','乙','丙'].map(id=>({id,updated:Date.now()}));
+  await page.route('**/api/v2/projects',route=>route.fulfill({json:projects}));
+  await page.route('**/images/workbook?view=progress',route=>{
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-3));
+    if (id==='丙') return route.fulfill({status:409,json:{error:'无法读取工作簿'}});
+    const slots = slotsFixture();
+    slots[0].preview = '/draft.png';
+    if (id==='乙') {
+      slots[0].confirmedPreview = '/old.png';
+      Object.assign(slots[1],{confirmed:true,confirmedPreview:'/saved.png'});
+    }
+    return route.fulfill({json:{slots}});
+  });
+  await page.goto(origin+'/#images');
+  const card = id=>page.locator('.history-card').filter({hasText:id});
+  await card('甲').getByText('已确认 0 / 9 张').waitFor();
+  await card('乙').getByText('已确认 2 / 9 张').waitFor();
+  await card('丙').getByText('暂时无法读取确认进度').waitFor();
+  await page.getByLabel('搜索生图项目').fill('乙');
+  assert.equal(await page.locator('.history-card:visible').count(),1);
+  assert.ok(await card('乙').isVisible());
+});
+
 test('本图排除的实拍不会在零张可用时回流，视角按本图实际使用的实拍计算', () => {
   const photos = ['front', 'side', 'kit', 'logo'];
   const roles = {front:'main_front', side:'main_side', kit:'kit_overview', logo:'brand_logo'};
@@ -101,6 +128,41 @@ test('切换图位后连续选图和写词使用对应图位的已保存参考�
   assert.equal(await button('生成提示词').isEnabled(), true);
 });
 
+test('本图主次参考均可放大，关闭后保留选图顺序、草稿和焦点', {
+  skip: process.env.WORKBENCH_EGO_TEST !== '1'
+}, async t => {
+  const {page, origin} = await openTestPage(t);
+  const refs = [
+    {id:'A', url:'/test-image.png', category:'产品展示', classified:true},
+    {id:'B', url:'https://http2.mlstatic.com/second.png', category:'产品展示', classified:true}
+  ];
+  const state = {revision:'0', finished:false, slots:slotsFixture(), refs};
+  state.slots[2].selectedRefs = ['A','B'];
+  await page.route('**/api/v2/projects/sample/images/workbook', route => route.fulfill({json:state}));
+  await page.route('**/api/v2/projects/sample/images/activity', route => route.fulfill({json:{activity:null}}));
+  for (const ref of refs) await page.route(new URL(ref.url,origin).href, route => route.fulfill({contentType:'image/png',body:pixel}));
+  await page.goto(origin+'/#images/sample');
+  await page.getByRole('button', {name:'第 3 张', exact:true}).click();
+  const focus = page.getByLabel('具体参考次图的点');
+  await focus.fill('只参考次图的光色');
+  for (const [i,role] of ['主参考','次参考'].entries()) {
+    const thumb = page.getByRole('button',{name:'放大查看'+role,exact:true});
+    await thumb.click();
+    const viewer = page.getByRole('dialog',{name:role,exact:true});
+    const image = viewer.locator('img');
+    await image.waitFor();
+    assert.equal(await image.getAttribute('src'), new URL(refs[i].url,origin).href);
+    assert.ok((await image.boundingBox()).width > (await thumb.boundingBox()).width);
+    if (i) await page.keyboard.press('Escape');
+    else await viewer.getByRole('button',{name:'关闭大图'}).click();
+    await viewer.waitFor({state:'hidden'});
+    assert.ok(await thumb.evaluate(el=>el===document.activeElement));
+  }
+  assert.equal(await focus.inputValue(),'只参考次图的光色');
+  assert.deepEqual(await page.locator('.slot-ref-strip img').evaluateAll(imgs=>imgs.map(img=>img.src)),
+    refs.map(ref=>new URL(ref.url,origin).href));
+});
+
 test('主次调换时旧次图说明不会套到新次图，刷新后仍保留当前图位', {
   skip: process.env.WORKBENCH_EGO_TEST !== '1'
 }, async t => {
@@ -109,13 +171,15 @@ test('主次调换时旧次图说明不会套到新次图，刷新后仍保留�
     revision:'0', finished:false, slots:slotsFixture(),
     refs:['A','B'].map((id,i) => ({id, url:'/test-image.png', category:'产品展示', classified:true, galleryPosition:i+2}))
   };
-  Object.assign(state.slots[2], {selectedRefs:['A','B'], secondaryRefFocus:'参考 B 的光色'});
+  state.bookRevision = 0;
+  Object.assign(state.slots[2], {renderRevision:'original', selectedRefs:['A','B'], secondaryRefFocus:'参考 B 的光色'});
   await page.route('**/api/v2/projects/sample/images/workbook', route => route.fulfill({json:state}));
   await page.route('**/api/v2/projects/sample/images/activity', route => route.fulfill({json:{activity:null}}));
   await page.route('**/test-image.png', route => route.fulfill({contentType:'image/png', body:pixel}));
   await page.route('**/api/v2/projects/sample/images', async route => {
     const data = route.request().postDataJSON();
-    Object.assign(state.slots[2], {selectedRefs:data.refIds, secondaryRefFocus:''});
+    Object.assign(state.slots[2], {renderRevision:'saved', selectedRefs:data.refIds, secondaryRefFocus:''});
+    state.bookRevision++;
     state.revision = '1';
     return route.fulfill({json:state});
   });
@@ -128,9 +192,12 @@ test('主次调换时旧次图说明不会套到新次图，刷新后仍保留�
   assert.equal(await focus.inputValue(), '只取 B 的下方小窗');
   await page.getByRole('button', {name:'设为主'}).click();
   await page.waitForFunction(() => document.querySelector('[data-focus="secondary-ref-focus"]')?.value === '');
+  // Reload before the debounced write. The new page must restore and save the pending choice.
   await page.reload();
   await focus.waitFor();
+  await page.getByText('正在保存参考图…',{exact:true}).waitFor({state:'hidden'});
   assert.deepEqual(state.slots[2].selectedRefs, ['B','A']);
+  assert.equal(state.bookRevision,1);
   assert.equal(await focus.inputValue(), '');
 });
 
@@ -168,17 +235,21 @@ test('参考图区按图位类别选图，每张参考图只能归一个图位',
   await button('1. 主图（已选 0）').waitFor();
 
   // A slot only offers references of its own category.
+  async function selectAndSave(pick) {
+    const saved = page.waitForResponse(response=>response.url().endsWith('/sample/images') && response.request().method()==='POST');
+    await pick.click();
+    await page.getByRole('button', { name: '取消', exact: true }).waitFor();
+    assert.equal((await saved).status(),200);
+  }
   await button('2. 对比图（已选 0）').click();
   assert.equal(await page.locator('.image-ref').count(), 1);
-  await button('选用').click();
-  await page.getByRole('button', { name: '取消', exact: true }).waitFor();
+  await selectAndSave(button('选用'));
   assert.deepEqual([writes.at(-1).action, writes.at(-1).index, writes.at(-1).refIds], ['setSlotRefs', 2, ['r3']]);
 
   // Any of the same-category candidates can serve as the primary reference.
   await button('3. 产品细节展示（已选 0）').click();
   assert.equal(await page.locator('.image-ref').count(), 2);
-  await button('选用').first().click();
-  await page.getByRole('button', { name: '取消', exact: true }).waitFor();
+  await selectAndSave(button('选用').first());
   assert.deepEqual([writes.at(-1).action, writes.at(-1).index, writes.at(-1).refIds], ['setSlotRefs', 3, ['r1']]);
   // Re-clicking the open slot closes its picker; the choice itself stays on the slot button.
   await button('3. 产品细节展示（已选 1）').click();
@@ -189,8 +260,7 @@ test('参考图区按图位类别选图，每张参考图只能归一个图位',
   const taken = page.getByRole('button', { name: '已被其他图位选用', exact: true });
   await taken.waitFor();
   assert.equal(await taken.isDisabled(), true);
-  await page.getByRole('button', { name: '选用', exact: true }).click();
-  await page.getByRole('button', { name: '取消', exact: true }).waitFor();
+  await selectAndSave(button('选用'));
   assert.deepEqual(writes.map(write => [write.action, write.index]), [['setSlotRefs', 2], ['setSlotRefs', 3], ['setSlotRefs', 4]]);
 });
 

@@ -37,7 +37,7 @@ export function revisionRequest(draft,report) {
 }
 
 // Each analyze call starts a fresh CLI session. Only explicit inputs cross the role boundary.
-export async function reviewedDraft({detail,category,temp,analyze,images,refs,designs,context,instructions,parse}) {
+export async function reviewedDraft({detail,category,temp,analyze,images,refs,designs,context,instructions,parse,referenceDriven}) {
   const draft = parse(await analyze(images,instructions));
   const files = [...images];
   const labels = images.map((_,i)=>'本品实拍'+(i+1));
@@ -52,9 +52,12 @@ export async function reviewedDraft({detail,category,temp,analyze,images,refs,de
   async function audit(candidate,stage) {
   const report = await analyze(files,[
     detail ? detailInstructions : '',planeAudit(modes),
-    reviewRules(context+' '+candidate), '当前只审核提示词'+stage+'，尚无成图。附件顺序：'+JSON.stringify(labels),
+    referenceDriven
+      ? '只对照参考图审核画面还原，包括分区、格数、占幅、动作、透视、局部特写及可见功能效果。逐格以参考图为准，不核验本品参数、是否支持模式或功能，不记录资料缺口。实拍仅用于对照商品外观。'
+      : reviewRules(context+' '+candidate),
+    '当前只审核提示词'+stage+'，尚无成图。附件顺序：'+JSON.stringify(labels),
     'sellingPoint 写主卖点及画面依据，scene 写人群和场景适配，comparison 写与各来源的差异。issues 逐项写区域、具体问题与可执行改法，无问题返回空数组。不要代写新版。',
-    context,JSON.stringify({draft:candidate})
+    referenceDriven ? '' : context,JSON.stringify({draft:candidate})
   ].join('\n'),schema,'prompt-reviewer');
   const filled = (row,keys)=>keys.every(k=>typeof row?.[k]==='string' && row[k].trim());
   if (!filled(report,['sellingPoint','scene','comparison']) || !Array.isArray(report.issues)
@@ -65,12 +68,25 @@ export async function reviewedDraft({detail,category,temp,analyze,images,refs,de
     area:'画面还原',problem,fix:planeAudit(modes)||problem
   }))]}};
   }
-  const {report}=await audit(draft,'初稿');
   const compare = (detail || category==='产品对比') && refs.length;
-  const final = parse(await analyze(compare ? files : images,[
+  const revise = async report => parse(await analyze(compare ? files : images,[
     compare ? '按附件逐区修订。附件顺序：'+JSON.stringify(labels) : '',
-    instructions,revisionRequest(draft,report)
+    instructions,
+    referenceDriven
+      ? ['按参考图采纳画面还原建议，修订后只交付完整中文执行提示词。保持参考图的功能示意，忽略报告里关于产品能力、参数真伪或补资料的意见。',JSON.stringify({draft,issues:report.issues})].join('\n')
+      : revisionRequest(draft,report)
   ].join('\n'),undefined,'director'));
+  if(referenceDriven) {
+    // Visual feedback is optional once a valid reference-based prompt exists.
+    try {
+      const {report}=await audit(draft,'初稿');
+      return {prompt:report.issues.length ? await revise(report) : draft};
+    } catch {
+      return {prompt:draft};
+    }
+  }
+  const {report}=await audit(draft,'初稿');
+  const final = await revise(report);
   // Free-form suggestions guide the director. Only checked visual mismatches block delivery.
   if(detail || modes.length) {
     const {blockers}=await audit(final,'修订稿');

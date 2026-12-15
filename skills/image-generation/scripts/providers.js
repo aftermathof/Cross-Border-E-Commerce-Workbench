@@ -1,5 +1,6 @@
 import { analyzeWithAntigravity, generateWithAntigravity } from './antigravity.js';
 import { generatedFile, runCodex } from './codex.js';
+import { runModel } from '../../../lib/model-queue.js';
 
 const primary = {analyze:analyzeWithAntigravity, render:generateWithAntigravity};
 const fallback = {
@@ -15,12 +16,12 @@ export function createImageRunner(antigravity = primary, codex = fallback) {
   return async function run(operation, request) {
     if (!useCodex) {
       try {
-        return await antigravity[operation](request);
+        return await runModel(() => antigravity[operation](request), operation==='render');
       } catch (error) {
         if (error.code === 'IMAGE_INPUT_INVALID') throw error;
         useCodex = true;
       }
     }
-    return codex[operation](request);
+    return runModel(() => codex[operation](request), operation==='render');
   };
 }

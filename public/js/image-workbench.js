@@ -1,5 +1,6 @@
 import { photoButton } from './competitor-panel.js';
 import { confirmAction } from './confirmation-dialog.js';
+import { desktopReminder } from './desktop-reminders.js';
 
 import {
   imageCategories as categories, slotPreset, slotReferences,
@@ -7,6 +8,7 @@ import {
 } from './image-categories.js';
 
 const inFlight = new Map();
+const completionLabels = {prompt:'提示词已生成', optimize:'提示词已优化', generate:'图片预览已生成'};
 const progress = {
   classify: '正在为参考图分类',
   setReferenceCategory: '正在保存参考图分类', setReferenceCategories: '正在保存参考图分类',
@@ -46,6 +48,7 @@ function readDraft(key) {
 function hasConfirmedImage(slot) {
   return Boolean(slot.confirmed || slot.confirmedPreview);
 }
+const confirmationText = (count, total) => '已确认 ' + count + ' / ' + total + ' 张';
 // A saved category already means classified: older servers omit the flag, so never lose progress over it.
 const isClassified = ref => ref.classified ?? Boolean(ref.category);
 
@@ -55,10 +58,10 @@ export function clearImageDrafts(id) {
   for (const key of Object.keys(localStorage)) {
     if (key.startsWith(prefix)) localStorage.removeItem(key);
   }
-  for (const name of ['active','group']) sessionStorage.removeItem(prefix + name);
+  for (const key of Object.keys(sessionStorage)) if (key.startsWith(prefix)) sessionStorage.removeItem(key);
 }
 
-function projectList(content, projects) {
+function projectList(content, projects, api, isCurrent) {
   if (!projects.length) {
     const empty = node('section', undefined, 'panel');
     empty.append(node('h2', '暂无项目'), link('新建项目', '#new'));
@@ -67,11 +70,46 @@ function projectList(content, projects) {
   }
   const gallery = node('div', undefined, 'gallery');
   gallery.setAttribute('aria-label', '选择生图项目');
+  // Limit simultaneous workbook reads, including when a search reveals more cards.
+  const pending = [];
+  let reading = 0;
+  async function readProgress(line) {
+    const id = line.dataset.progressId;
+    const confirmations = [...(inFlight.get(id)?.values() || [])].filter(task => task.action === 'confirm');
+    if (confirmations.length) await Promise.allSettled(confirmations.map(task => task.request));
+    if (!isCurrent()) return;
+    const {slots} = await api('projects/' + encodeURIComponent(id) + '/images/workbook?view=progress');
+    line.textContent = confirmationText(slots.filter(hasConfirmedImage).length, slots.length);
+  }
+  function drain() {
+    while (isCurrent() && pending.length && reading < 2) {
+      const line = pending.shift();
+      reading++;
+      readProgress(line).catch(() => {
+        line.textContent = '暂时无法读取确认进度';
+      }).finally(() => {
+        reading--;
+        drain();
+      });
+    }
+  }
+  const observer = new IntersectionObserver(entries => {
+    if (!isCurrent()) return observer.disconnect();
+    for (const {target, isIntersecting} of entries) {
+      if (!isIntersecting) continue;
+      observer.unobserve(target);
+      pending.push(target);
+    }
+    drain();
+  }, {rootMargin:'200px'});
   for (const project of projects) {
     const card = node('article', undefined, 'history-card');
     const anchor = node('a');
     anchor.href = '#images/' + encodeURIComponent(project.id);
-    anchor.append(node('h2', project.id, 'break'));
+    const progressLine = node('span','正在读取确认进度…');
+    progressLine.dataset.progressId = project.id;
+    anchor.append(node('h2', project.id, 'break'), progressLine);
+    observer.observe(progressLine);
     if (project.updated) anchor.append(node('small', new Date(project.updated).toLocaleString('zh-CN')));
     card.append(anchor);
     gallery.append(card);
@@ -85,7 +123,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     const projects = await listProjects();
     if (isCurrent()) {
       status.textContent = '';
-      projectList(content, projects);
+      projectList(content, projects, api, isCurrent);
     }
     return;
   }
@@ -95,7 +133,15 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
   const activeKey = draftPrefix + 'active';
   const back = link('切换项目', '#images');
   actions.append(back);
-  const previous = inFlight.get(id);
+  const tasks = inFlight.get(id) || new Map();
+  const previous = tasks.get('classify') || tasks.values().next().value;
+  const slotBusy = index => tasks.has('slot:'+index) || remote.some(item=>item.index===index);
+  let remote = [];
+  const slotMessages = new Map();
+  function accept(result) {
+    if (result.bookRevision < state.bookRevision) return;
+    state = result;
+  }
   let state;
   try {
     state = previous ? previous.snapshot() : await api(metadata);
@@ -122,7 +168,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
   let pickFor = null; // slot index currently choosing its references in the gallery
   let galleryMessage = '';
   let photoMessage = '';
-  let busy = false;
+  const ending = () => tasks.has("finish") || tasks.has("resume");
   let classifying = false;
   let activity = null;
   let operationStart = 0;
@@ -166,7 +212,11 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     meter.querySelector('.image-classification-stage').textContent = stage;
   }
 
-  const readActivity = async () => (await api(endpoint + '/activity', {cache:'no-store'})).activity;
+  async function readActivity() {
+    const response = await api(endpoint + '/activity', {cache:'no-store'});
+    remote = (response.activities || []).filter(item=>item.index && !tasks.has('slot:'+item.index));
+    return response.activity;
+  }
   async function watchActivity(untilIdle = false) {
     const token = ++watcher;
     const reconnecting = '进度暂时无法读取，正在重新连接。';
@@ -174,10 +224,17 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     let lastSavedCount = state.refs.filter(isClassified).length;
     while (isCurrent() && token === watcher) {
       try {
+        const prior = remote.map(item=>item.index);
         const current = await readActivity();
         if (!isCurrent() || token !== watcher) return false;
         activity = current;
         if (!current && untilIdle) return true;
+        if (prior.some(index=>!remote.some(item=>item.index===index))) {
+          const latest = await api(metadata);
+          if (!isCurrent() || token !== watcher) return false;
+          accept(latest);
+          render();
+        } else if (remote.some(item=>!prior.includes(item.index))) render();
         if (status.textContent === reconnecting) status.textContent = lastMessage;
         if (untilIdle && current) {
           classifying = current.action === 'classify';
@@ -186,7 +243,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
           if (classifying && current.baseClassified > lastSavedCount) {
             const saved = await api(metadata);
             if (!isCurrent() || token !== watcher) return false;
-            state = saved;
+            accept(saved);
             lastSavedCount = current.baseClassified;
             render();
           }
@@ -239,13 +296,22 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     else localStorage.removeItem(key);
   }
 
+  async function submitBackground(payload) {
+    let response = await post(endpoint,{...payload,background:true});
+    while (response.job) {
+      await new Promise(resolve=>setTimeout(resolve,500));
+      response = await api(endpoint+'/jobs/'+response.job,{cache:'no-store'});
+    }
+    return response;
+  }
+
   async function classify() {
     const skipped = new Set();
     const pending = () => state.refs.filter(ref => !isClassified(ref) && !skipped.has(ref.id));
     const postBatch = async refIds => {
       for (let busyWaits = 0, retries = 0;;) {
         try {
-          return await post(endpoint, {action:'classify', refIds, revision:state.revision});
+          return await submitBackground({action:'classify', refIds, revision:state.revision});
         } catch (error) {
           if (error.status !== 409) throw error;
           if (/正在处理图片/u.test(error.message)) {
@@ -253,7 +319,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
             await new Promise(resolve => setTimeout(resolve, 1000));
             activity = await readActivity().catch(() => null);
           } else if (retries++ >= 5) throw error;
-          state = await api(metadata);
+          accept(await api(metadata));
           updateProgress();
         }
       }
@@ -264,7 +330,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       activity = null;
       updateProgress();
       const refIds = remaining.slice(0,4).map(ref => ref.id);
-      state = await postBatch(refIds);
+      accept(await postBatch(refIds));
       for (const ref of state.refs) {
         if (refIds.includes(ref.id) && !isClassified(ref)) skipped.add(ref.id);
       }
@@ -280,6 +346,27 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
   // Every round trip re-reads and rewrites the workbook (seconds), so waiting would freeze the page.
   // Rapid clicks collapse into the fewest possible writes: one in flight, newest choice after it.
   const pendingRefs = new Map();
+  function paintSelection(slot) {
+    const ids = slot.selectedRefs;
+    const counter = content.querySelector('[data-ref-pick="'+slot.index+'"]');
+    if (counter) counter.textContent = counter.textContent.replace(/已选 \d+/u,'已选 '+ids.length);
+    if (pickFor===slot.index) {
+      const claimed = refsClaimedByOthers(state.slots,slot.index);
+      for (const pick of content.querySelectorAll('[data-ref-id]')) {
+        const id = pick.dataset.refId;
+        const selected = ids.includes(id);
+        const disabled = claimed.has(id) || (!selected && ids.length>=MAX_SLOT_REFERENCES);
+        if (pick.disabled !== disabled) pick.disabled = disabled;
+        if (pick.classList.contains('primary') === selected) continue;
+        pick.textContent = selected ? '取消' : '选用';
+        pick.classList.toggle('primary',selected);
+        pick.closest('.image-ref').classList.toggle('is-picked',selected);
+      }
+    }
+    content.querySelector('.image-studio')?.remove();
+    content.querySelector('[data-focus="finish"]')?.remove();
+    renderStudio();
+  }
   function showSlotRefs(index, refIds) {
     const slot = state.slots.find(item => item.index === index);
     if (!slot) return;
@@ -291,7 +378,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
   }
   function applySlotRefs(index, refIds) {
     const slot = state.slots.find(item => item.index === index);
-    if (!slot || busy || state.finished) return;
+    if (!slot || slotBusy(index) || ending() || state.finished) return;
     // Bind existing local notes, including older stored drafts, to the actual secondary image.
     if (slot.selectedRefs?.[1] !== refIds[1]) {
       for (const category of categories) {
@@ -303,24 +390,42 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
         }
       }
     }
+    const previous = pendingRefs.get(index);
+    const storageKey = draftPrefix + 'refs/' + index;
+    const serialized = JSON.stringify({refIds,base:slot.renderRevision});
+    if (slot.renderRevision) sessionStorage.setItem(storageKey,serialized);
     const choice = {refIds};
     pendingRefs.set(index, choice);
     galleryMessage = '';
     message = '';
-    render();
-    choice.saved = enqueue(async () => {
+    showSlotRefs(index,refIds);
+    slotMessages.delete(index);
+    paintSelection(slot);
+    choice.saved = (async () => {
+      await previous?.saved;
+      if (pendingRefs.get(index) !== choice) return;
+      if (state.bookRevision!=null) await new Promise(resolve=>setTimeout(resolve,220));
       if (pendingRefs.get(index) !== choice) return;
       try {
-        state = await post(endpoint, {action:'setSlotRefs', index, refIds, revision:state.revision});
+        const save = async () => {
+          if (pendingRefs.get(index) !== choice) return;
+          accept(await post(endpoint, {action:'setSlotRefs', index, refIds, revision:state.revision,
+            renderRevision:state.slots.find(item=>item.index===index).renderRevision}));
+        };
+        if (state.bookRevision==null) await enqueue(save);
+        else await save();
       } catch (error) {
         choice.error = Error('第 ' + index + ' 张参考图未保存。' + error.message);
         galleryMessage = choice.error.message;
-        try { state = await api(metadata); } catch { /* show the write error below */ }
+        try { accept(await api(metadata)); } catch { /* show the write error below */ }
       } finally {
-        if (pendingRefs.get(index) === choice) pendingRefs.delete(index);
+        if (!choice.error && pendingRefs.get(index) === choice) {
+          pendingRefs.delete(index);
+          if (sessionStorage.getItem(storageKey)===serialized) sessionStorage.removeItem(storageKey);
+        }
         if (isCurrent()) render();
       }
-    });
+    })();
   }
 
   // Edits the user just made but the server has not acknowledged yet. They are re-applied after
@@ -352,21 +457,21 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     render();
     const changingCategory = action === 'setReferenceCategory';
     if (changingCategory && categoryBatch) {
-      categoryBatch.set(data.refId, data.category);
+      categoryBatch.set(data.refId,{...data,previous:categoryBatch.get(data.refId)?.previous ?? data.previous});
       return;
     }
-    if (changingCategory) categoryBatch = new Map([[data.refId, data.category]]);
+    if (changingCategory) categoryBatch = new Map([[data.refId, data]]);
     await enqueue(async () => {
       let payload = {...data, action};
       if (changingCategory) {
         await new Promise(resolve => setTimeout(resolve, 400));
-        const choices = [...categoryBatch].map(([refId, category]) => ({refId, category}));
+        const choices = [...categoryBatch.values()];
         categoryBatch = null;
         payload = {action:'setReferenceCategories', choices};
       }
       for (let attempt = 0; ; attempt++) {
         try {
-          state = await post(endpoint, {...payload, revision:state.revision});
+          accept(await post(endpoint, {...payload, revision:state.revision}));
           break;
         } catch (error) {
           if (error.status === 409 && /正在处理图片/u.test(error.message) && attempt < 30) {
@@ -375,7 +480,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
           }
           if (changingCategory) galleryMessage = error.message;
           else photoMessage = error.message;
-          try { state = await api(metadata); } catch { /* keep the write error visible */ }
+          try { accept(await api(metadata)); } catch { /* keep the write error visible */ }
           break;
         }
       }
@@ -385,17 +490,19 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       } else if (localRoles.get(data.url) === data.role) localRoles.delete(data.url);
       if (isCurrent()) {
         render();
-        if (focusKey) content.querySelector('[data-focus="' + CSS.escape(focusKey) + '"]')?.focus({preventScroll:true});
+        if (focusKey && document.activeElement===document.body) content.querySelector('[data-focus="' + CSS.escape(focusKey) + '"]')?.focus({preventScroll:true});
       }
     });
   }
 
   async function mutate(action, data = {}, opener, upload) {
-    if (busy || !isCurrent()) return;
-    busy = true;
-    classifying = action === 'classify';
-    operationStart = Date.now();
-    if (classifying) classifyStart = operationStart;
+    const taskKey = data.index ? 'slot:'+data.index : data.refId ? 'archive:'+data.refId : action;
+    if (!isCurrent() || tasks.has(taskKey) || ending() || (data.index && slotBusy(data.index))) return;
+    const classification = action === 'classify';
+    if (classification) {
+      classifying = true;
+      classifyStart = operationStart = Date.now();
+    }
     const focusKey = opener?.dataset.focus;
     const savesSlot = ['prompt', 'optimize', 'generate'].includes(action);
     const slot = savesSlot && effectiveSlot(selectedSlot());
@@ -409,17 +516,18 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     status.textContent = '';
     const notice = content.querySelector(inPhotos ? '.product-photos .image-feedback' : inGallery ? '.image-gallery-status' : '.image-studio .image-feedback');
     if (notice) notice.textContent = progress[action] + '…';
-    disablePendingControls();
     const request = (async () => {
-      if (action === 'resume') await inFlight.get(id)?.request?.catch(() => {});
-      // Queue behind any pending light edit so the two never fight over the same revision.
       if (choice) {
         await choice.saved;
         if (choice.error) throw choice.error;
       }
-      return enqueue(async () => action === 'classify' ? classify() : upload ? upload() : post(endpoint, {
-        ...data, ...(savesSlot ? {category:slot.category} : {}), action, revision:state.revision
-      }));
+      if (classification) return classify();
+      const submit = savesSlot ? submitBackground : payload=>post(endpoint,payload);
+      const send = () => upload ? upload() : submit({
+        ...data, ...(savesSlot ? {category:slot.category} : {}), action, revision:state.revision,
+        renderRevision:state.slots.find(item=>item.index===data.index)?.renderRevision
+      });
+      return savesSlot || action==='archiveRef' || action==='archiveSlot' ? send() : enqueue(send);
     })().then(result => {
       if (key) {
         if (snapshot === localStorage.getItem(key)) localStorage.removeItem(key);
@@ -437,21 +545,32 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       if (typeKey && localStorage.getItem(typeKey) === slot.category) localStorage.removeItem(typeKey);
       return result;
     });
-    const operation = {action, request, startedAt:operationStart, snapshot:() => state};
-    inFlight.set(id, operation);
-    if (classifying) void watchActivity();
+    const operation = {action, request, startedAt:Date.now(), snapshot:() => state};
+    tasks.set(taskKey, operation);
+    inFlight.set(id,tasks);
+    if (classification) void watchActivity();
+    if (data.index) slotMessages.delete(data.index);
+    render();
     try {
-      state = await request;
+      accept(await request);
+      if (savesSlot) desktopReminder(completionLabels[action], state.projectName + ' · 第 ' + slot.index + ' 张', {
+        hash:'#images/' + encodeURIComponent(id)
+      });
       if (inGallery) galleryMessage = '';
       if (inPhotos) photoMessage = '';
-      message = action === 'confirm' ? '已确认第 ' + data.index + ' 张。' : '';
+      if (action === 'confirm') slotMessages.set(data.index,'已确认第 ' + data.index + ' 张。');
     } catch (error) {
       message = error.message;
-      if (isCurrent() && (error.status === 409 || classifying)) {
+      if (isCurrent() && (error.status === 409 || classification)) {
         try {
-          state = await api(metadata);
+          accept(await api(metadata));
           if (error.status === 409) message += ' 已读取最新项目，可以核对后重试。';
         } catch (refreshError) { message += ' ' + refreshError.message; }
+      }
+      if (data.index) {
+        slotMessages.set(data.index,message);
+        if (active !== data.index) status.textContent = '第 '+data.index+' 张：'+message;
+        message = '';
       }
       if (inPhotos) { photoMessage = message; message = ''; }
       if (inGallery) {
@@ -459,36 +578,25 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
         message = '';
       }
     } finally {
-      if (inFlight.get(id) === operation) inFlight.delete(id);
-      watcher++;
-      activity = null;
-      busy = false;
-      classifying = false;
+      tasks.delete(taskKey);
+      if (!tasks.size) inFlight.delete(id);
+      if (classification) {
+        watcher++;
+        activity = null;
+        classifying = false;
+      }
       if (isCurrent()) {
         render();
         if (action === 'resume' && !state.finished) resumeWork();
-        if (focusKey) document.querySelector('[data-focus="' + CSS.escape(focusKey) + '"]:enabled')?.focus({preventScroll:true});
+        if (focusKey && document.activeElement===document.body && (!data.index || data.index===active)) document.querySelector('[data-focus="' + CSS.escape(focusKey) + '"]:enabled')?.focus({preventScroll:true});
       }
     }
-  }
-
-  function disablePendingControls() {
-    // Prompt boxes stay editable while a生成 runs: only submitting again is blocked.
-    // Editing (even another slot's text) never touches the running request.
-    for (const control of content.querySelectorAll('[data-focus],input[type=file]')) {
-      const editable = control.tagName === 'TEXTAREA' ||
-        (control.closest('.image-editor') && ['INPUT','SELECT'].includes(control.tagName) &&
-         !['derive','suggest','generate','confirm','finish','goto-refs'].includes(control.dataset.focus));
-      if (editable) continue;
-      if (control.dataset.focus !== 'slot-category' || !classifying) control.disabled = true;
-    }
-    for (const control of actions.querySelectorAll('button')) control.disabled = true;
   }
 
   function startClassification() {
     if (state.finished) return;
     if (!state.refs.some(ref => !isClassified(ref))) return;
-    if (inFlight.get(id)?.action === 'classify') return;
+    if (tasks.has('classify') || classifying) return;
     void mutate('classify');
   }
   function resumeWork() {
@@ -506,6 +614,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       });
       if (accepted) await mutate(action, {...target, archived: !item.archived}, opener);
     });
+    opener.disabled = tasks.has(action==='archiveRef' ? 'archive:'+item.id : 'slot:'+item.index);
     opener.dataset.focus = action + '-' + (item.id || item.index);
     opener.setAttribute('aria-label', title + verb);
     return opener;
@@ -636,7 +745,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       category.onchange = () => {
         const value = category.value;
         if (!value) return;
-        void saveEdit('setReferenceCategory', {refId:ref.id, category:value}, () => {
+        void saveEdit('setReferenceCategory', {refId:ref.id, category:value, previous:ref.category || ''}, () => {
           ref.category = value;
           ref.classified = true;
           delete ref.classifyError;
@@ -649,8 +758,9 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
         const taken = pos < 0 && claimed.has(ref.id);
         const label = pos === 0 ? '主参考 #1' : pos === 1 ? '次参考 #2' : taken ? '已被其他图位选用' : '选用';
         const pick = button(pos >= 0 ? '取消' : label, () => {
-          const next = [...chosenIds];
-          if (pos >= 0) next.splice(pos, 1);
+          const next = [...pickingSlot.selectedRefs];
+          const current = next.indexOf(ref.id);
+          if (current >= 0) next.splice(current, 1);
           else {
             if (next.length >= MAX_SLOT_REFERENCES) {
               galleryMessage = `本图最多选用 ${MAX_SLOT_REFERENCES} 张参考图，请先取消一张。`;
@@ -662,14 +772,15 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
           galleryMessage = '';
           applySlotRefs(pickingSlot.index, next);
         }, pos >= 0 ? 'primary' : '');
-        pick.disabled = state.finished || taken || (pos < 0 && chosenIds.length >= MAX_SLOT_REFERENCES);
+        pick.disabled = state.finished || ending() || slotBusy(pickingSlot.index) || taken || (pos < 0 && chosenIds.length >= MAX_SLOT_REFERENCES);
         // Promotion to primary lives under the chosen references in the studio, not here.
         pick.dataset.focus = 'gallery-pick-' + ref.id;
+        pick.dataset.refId = ref.id;
         tools.append(pick);
       }
       if (!ref.libraryOnly || ref.archived) {
         const store = archive('archiveRef', ref, name);
-        store.disabled = !isClassified(ref) && !ref.archived;
+        store.disabled ||= !isClassified(ref) && !ref.archived;
         tools.append(store);
       }
       cell.append(media, category);
@@ -797,11 +908,23 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     // Unacknowledged clicks stay visible no matter which server snapshot render() is given.
     applyOverrides();
     setProjectName(state.projectName || id);
+    const focused = document.activeElement;
+    const draftKey = focused?.dataset?.draftKey;
+    const focus = focused?.dataset?.focus;
+    const cursor = focused?.selectionStart;
+    const end = focused?.selectionEnd;
+    const oldIndex = Number(content.querySelector('.image-studio')?.dataset.slot);
     content.replaceChildren();
     actions.replaceChildren(back);
     renderReferences();
     renderOwnPhotos();
     renderStudio();
+    if (oldIndex===active && (draftKey || focus)) {
+      const selector = draftKey ? '[data-draft-key="'+CSS.escape(draftKey)+'"]' : '[data-focus="'+CSS.escape(focus)+'"]';
+      const replacement = content.querySelector(selector);
+      replacement?.focus({preventScroll:true});
+      if (cursor!=null) replacement?.setSelectionRange(cursor,end);
+    }
     window.scrollTo(position);
   }
 
@@ -812,13 +935,18 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     const totalSlots = state.slots.length;
     const draft = draftFor(slot);
     const panel = node('section', undefined, 'panel image-studio');
+    panel.dataset.slot = slot.index;
     const heading = node('div', undefined, 'panel-heading');
     const description = node('div');
-    description.append(node('h2', '生成图片'), node('p', (state.finished ? '已结束 · ' : '') + '已确认 ' + confirmed + ' / ' + totalSlots + ' 张', 'muted'));
+    description.append(node('h2', '生成图片'), node('p', (state.finished ? '已结束 · ' : '') + confirmationText(confirmed,totalSlots), 'muted'));
     heading.append(description);
     panel.append(heading);
 
-    const feedback = node('p', message, 'image-feedback');
+    const current = tasks.get('slot:'+active) || remote.find(item=>item.index===active);
+    const pending = pendingRefs.get(active);
+    const saving = pending?.error?.message || (pending ? '正在保存参考图…' : '');
+    const feedback = node('p', current ? progress[current.action]+'…' : saving || slotMessages.get(active) || message, 'image-feedback');
+    if (pending?.error) feedback.append(button('重试保存',()=>applySlotRefs(slot.index,pending.refIds)));
     feedback.setAttribute('role', 'status');
     panel.append(feedback);
 
@@ -830,6 +958,10 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
         selectSlot(item.index, '.image-slots [aria-pressed="true"]'));
       pick.setAttribute('aria-pressed', String(item.index === active));
       const displayed = effectiveSlot(item);
+      if (slotBusy(item.index)) {
+        pick.setAttribute('aria-busy','true');
+        pick.append(node('small',' · 处理中'));
+      }
       pick.title = slotPreset(item.index, displayed.category).title + '（' + displayed.category + '）';
       rail.append(pick);
     }
@@ -883,17 +1015,15 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       const strip = node('div', undefined, 'slot-ref-strip');
       chosen.forEach((ref, idx) => {
         const card = node('div', undefined, 'slot-ref-card ' + (idx === 0 ? 'is-primary' : 'is-secondary'));
-        const img = node('img');
-        img.src = ref.url;
-        img.alt = idx === 0 ? '主参考' : '次参考';
+        const media = photoButton(ref.url, idx === 0 ? '主参考' : '次参考', {local:ref.url.startsWith('/')});
         const roleTag = node('span', idx === 0 ? '主参考 #1' : '次参考 #2', 'image-tag-pill ' + (idx === 0 ? 'tag-high' : ''));
-        card.append(img, roleTag);
+        card.append(media, roleTag);
         if (idx === 1) {
           const promote = button('设为主', () => {
             const next = [ref.id, ...chosenIds.filter(id => id !== ref.id)].slice(0, MAX_SLOT_REFERENCES);
             applySlotRefs(slot.index, next);
           });
-          promote.disabled = state.finished;
+          promote.disabled = state.finished || slotBusy(active);
           promote.dataset.focus = 'promote-' + ref.id;
           card.append(promote);
         }
@@ -976,7 +1106,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     const finish = button(state.finished ? '恢复生图' : confirmed === totalSlots ? '完成生图' : '提前结束生图', () =>
       mutate(state.finished ? 'resume' : 'finish', {}, finish));
     finish.dataset.focus = 'finish';
-    finish.disabled = !state.finished && !confirmed;
+    finish.disabled = Boolean(tasks.size || pendingRefs.size || remote.length || localCategories.size || localRoles.size) || (!state.finished && !confirmed);
 
     if (confirmed && (state.finished || confirmed === totalSlots)) {
       const footer = node('div',undefined,'actions image-studio-footer');
@@ -992,6 +1122,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     function sync() {
       const changed = draft.prompt !== (slot.prompt || '') || Boolean(draft.suggestion) ||
         (chosenIds.length > 1 && draft.secondaryRefFocus !== (slot.secondaryRefFocus || ''));
+      const busy = slotBusy(slot.index) || ending();
       const locked = busy || state.finished;
       const writingLocked = locked || Boolean(state.listingBlock);
       const hasPrompt = Boolean(draft.prompt.trim());
@@ -1011,20 +1142,39 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     content.append(panel, finish);
     syncDownload();
     sync();
-    if (busy) disablePendingControls();
+
     updateProgress();
   }
 
-  busy = true;
   classifying = previous?.action === 'classify';
   operationStart = previous?.startedAt || Date.now();
   classifyStart = operationStart;
   render();
+  for (const slot of state.slots) {
+    const storageKey = draftPrefix + 'refs/' + slot.index;
+    const stored = sessionStorage.getItem(storageKey);
+    if (!stored) continue;
+    const {refIds,base} = JSON.parse(stored);
+    if (JSON.stringify(slot.selectedRefs || [])===JSON.stringify(refIds) || state.finished) {
+      sessionStorage.removeItem(storageKey);
+    } else if (base && base===slot.renderRevision && !previous) {
+      applySlotRefs(slot.index,refIds);
+    } else {
+      slotMessages.set(slot.index,'上次选图未确认保存，请核对当前参考图。');
+    }
+  }
   try {
     if (previous) {
       status.textContent = progress[previous.action] + '，可以继续查看项目。';
       if (classifying) void watchActivity();
-      state = await previous.request;
+      await Promise.allSettled([...tasks.values()].map(async item=>{
+        try { accept(await item.request); }
+        finally {
+          classifying = tasks.has('classify');
+          if (isCurrent()) render();
+        }
+      }));
+      accept(await api(metadata));
     } else {
       activity = await readActivity().catch(error => { if (error.status !== 404) throw error; return null; });
       if (!isCurrent()) return;
@@ -1035,18 +1185,18 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
         status.textContent = (progress[activity.action] || '正在处理上一次操作') + '，可以继续查看项目。';
         render();
         if (!await watchActivity(true)) return;
-        state = await api(metadata);
+        accept(await api(metadata));
       }
     }
   } catch (error) {
     if (!isCurrent()) return;
     status.textContent = error.message;
-    state = await api(metadata);
+    accept(await api(metadata));
     return;
   } finally {
-    watcher++;
-    busy = false;
-    classifying = false;
+    if (!tasks.has('classify')) watcher++;
+    remote = [];
+    classifying = tasks.has('classify');
     activity = null;
     if (isCurrent()) render();
   }

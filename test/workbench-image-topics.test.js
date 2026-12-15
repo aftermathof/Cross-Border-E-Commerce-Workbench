@@ -108,7 +108,7 @@ test('明确临时故障仅重试本次模型调用一次', async () => {
   assert.equal(attempts,2);
 });
 
-test('维度规划核对本品证据、同类历史及改词，缺证或非法冲突编号不能放行', async () => {
+test('维度规划保留参考与同类历史，无本品证据也能选题', async () => {
   const proposed = {topic:'安装方式',evidence:'配三脚架及磁吸支架',conflictIndex:0,reason:''};
   const input = {...options,references:[{designEvidence:'双分栏'}],prompt:'换成安装方式对比'};
   const result = await planTopic(input,async (op,req)=>{
@@ -118,7 +118,7 @@ test('维度规划核对本品证据、同类历史及改词，缺证或非法�
     return {...proposed,sellingPointNumber:1};
   });
   assert.deepEqual(result,{...proposed,evidence:'两种固定方式。'+proposed.evidence});
-  await assert.rejects(planTopic(input,async()=>({...proposed,evidence:''})),/依据|证据/);
+  assert.deepEqual(await planTopic(input,async()=>({...proposed,evidence:''})),{...proposed,evidence:''});
   await assert.rejects(planTopic(input,async()=>({...proposed,conflictIndex:8})),/图位/);
 });
 
@@ -197,7 +197,7 @@ test('换类后按当前任务选题，同一次逆向与写稿共用模型回�
     return {sellingPointNumber:1,topic:'两种固定方式',evidence:'配三脚架及磁吸支架',conflictIndex:0,reason:''};
   });
   await derivePrompt({...input,...plan});
-  assert.deepEqual(calls,['逆向首选','逆向接替','选题','提示词','独立审核','提示词']);
+  assert.deepEqual(calls,['逆向首选','逆向接替','选题','提示词','独立审核']);
 });
 
 test('重组复用逐图记录，只读取缺少分析的原图并保持主次顺序',async()=>{

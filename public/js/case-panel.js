@@ -111,14 +111,15 @@ export function archivePanel({book, listing, content, action, el, btn, box, conf
     }
     btn(controls, name+'入库', () => action('caseArchiveOwn', {
       stage,confirmed:true,url:url.value.trim(),expectedRevision:book.revision
-    }), true);
+    }), true).dataset.archiveOwn = 'caseArchiveOwn::'+stage;
   }
   for (const record of records) {
     const issues = receiptIssues(record, book.sheets.本品复盘);
     if (issues.size) {
       panel.append(el('h3', (archiveStages[record.stage] || '上次')+'入库复盘'));
       for (const message of issues.values()) panel.append(el('p', archiveDisplayMessage(message,true)));
-      btn(panel, '重试复盘', () => action('caseReviewOwn', {recordId:record.id, failedOnly:true}));
+      btn(panel, '重试复盘', () => action('caseReviewOwn', {recordId:record.id, failedOnly:true}))
+        .dataset.archiveOwn = 'caseReviewOwn:'+record.id+':';
     }
   }
 }

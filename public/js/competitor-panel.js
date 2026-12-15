@@ -184,7 +184,8 @@ export async function renderCompetitors(parent, {load,archive}) {
   header.append(node('h3','竞品'),refresh);
   area.append(header,status,list,dialog);
   parent.append(area);
-  let running = false;
+  const running = new Set();
+  let reloadAgain = false;
   let inventory, selectedId;
   const openers = new Map();
   const chosen = () => inventory?.entries.find(entry => entry.row.id === selectedId);
@@ -202,7 +203,7 @@ export async function renderCompetitors(parent, {load,archive}) {
       const own = stored && entry?.ownStages?.includes(stage);
       button.textContent = stored ? '出库' : '入库';
       button.title = own ? '本品已确认的原文保存在本品入库记录中' : !stored && !stageCopy(entry?.row || {},stage) ? '未采到该栏目原文' : '';
-      button.disabled = running || refresh.disabled || !entry || Boolean(inventory?.inventoryError) || own ||
+      button.disabled = running.has(selectedId+':'+stage) || !entry || Boolean(inventory?.inventoryError) || own ||
         (!stored && (!entry.available || !stageCopy(entry.row,stage)));
     }
   }
@@ -216,11 +217,12 @@ export async function renderCompetitors(parent, {load,archive}) {
     button.dataset.archiveStage = stage;
     button.onclick = async () => {
       const entry = chosen();
-      if (running || refresh.disabled || !entry) return;
+      const key = selectedId+':'+stage;
+      if (running.has(key) || !entry) return;
       const removing = entry.archived!==false && entry.archivedStages?.includes(stage);
       const label = removing ? '出库' : '入库';
-      if (!await confirmArchive(entry.row,label,button,stage) || !dialog.open || !button.isConnected || running) return;
-      running = true;
+      if (!await confirmArchive(entry.row,label,button,stage) || !dialog.open || !button.isConnected || running.has(key)) return;
+      running.add(key);
       updateButtons();
       button.setAttribute('aria-busy','true');
       notice.textContent = '正在'+label+'…';
@@ -233,18 +235,18 @@ export async function renderCompetitors(parent, {load,archive}) {
         message = error.message;
       } finally {
         await reload();
-        running = false;
+        running.delete(key);
         button.removeAttribute('aria-busy');
         updateButtons();
         notice.textContent = archiveDisplayMessage(message || inventory?.inventoryError,true);
-        if (button.isConnected && dialog.open) button.focus();
+        if (button.isConnected && dialog.open && document.activeElement===document.body) button.focus();
       }
     };
     controls.append(notice,button);
     section.append(controls);
   }
   async function reload() {
-    if (refresh.disabled) return;
+    if (refresh.disabled) { reloadAgain = true; return; }
     const previousRow = chosen()?.row;
     refresh.disabled = true;
     updateButtons();
@@ -275,7 +277,6 @@ export async function renderCompetitors(parent, {load,archive}) {
           selectedId = row.id;
           showCompetitor(dialog,row,() => openers.get(row.id),addButton);
           updateButtons();
-          if (!running) void reload();
         };
         card.append(opener);
         const badge=competitorBadge(entry,isAmazonListing(row) ? 'amazon-us' : 'mercadolibre');
@@ -292,8 +293,12 @@ export async function renderCompetitors(parent, {load,archive}) {
     } finally {
       refresh.disabled = false;
       updateButtons();
+      if (reloadAgain) {
+        reloadAgain = false;
+        await reload();
+      }
     }
   }
-  refresh.onclick = () => { if (!running) return reload(); };
+  refresh.onclick = reload;
   await reload();
 }

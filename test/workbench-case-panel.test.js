@@ -91,6 +91,7 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
   const projectUrl = 'http://127.0.0.1:' + server.address().port + '/#project/' + encodeURIComponent(book.id);
   await page.goto(projectUrl);
   const button = name => page.getByRole('button',{name,exact:true});
+  const step = number => page.locator('#steps button').nth(number - 1);
   const panel = page.locator('section').filter({has:page.getByRole('heading',{name:'本品入库',exact:true})});
   const notice = panel.locator('.own-archive-notice');
   const detailFor = name => panel.locator('dd').filter({has:button(name+'入库')});
@@ -110,8 +111,15 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
   const link = panel.getByLabel('商品链接（可选）');
   assert.equal(await link.inputValue(), originalUrl);
   await page.setViewportSize({width:375,height:812});
-  const stepBoxes = await page.locator('#steps li').evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()));
-  assert.ok(stepBoxes.length === 7 && stepBoxes.every(item => item.width > 0 && item.x >= 0 && item.right <= 375));
+  // The narrow layout uses a single horizontally scrollable row.
+  await page.waitForFunction(()=>document.querySelector('#steps').getBoundingClientRect().right<=375);
+  const steps = page.locator('#steps li');
+  assert.equal(await steps.count(),7);
+  for (const step of await steps.all()) {
+    await step.scrollIntoViewIfNeeded();
+    const box = await step.boundingBox();
+    assert.ok(box.width>0 && box.x>=0 && box.x+box.width<=375);
+  }
   await page.setViewportSize({width:1280,height:800});
   await link.fill('https://example.org/MLB12345678');
   await button('标题入库').click();
@@ -128,6 +136,7 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
     assert.equal(await notice.count(),1);
     assert.equal(await button('打开品类资源库').isEnabled(),true);
     assert.equal(await button('标题入库').isDisabled(),true);
+    assert.equal(await button('五点描述入库').isEnabled(),true);
   } finally { resumeReview(); }
   await page.getByText('标题已入库。',{exact:true}).waitFor();
   await panel.getByText('标题复盘失败：模型响应超时', {exact:true}).waitFor();
@@ -187,10 +196,10 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
   await page.locator('.gallery a').first().click();
   await panel.waitFor();
   assert.equal(await link.inputValue(), originalUrl);
-  await button('← 返回上一步').click();
+  await step(6).click();
   assert.equal(await panel.count(),0);
   assert.equal(await button('标题入库').count(),0);
-  for (let i=0; i<4; i++) await button('← 返回上一步').click();
+  await step(2).click();
   const progress = page.locator('.collection-progress');
   const competitorPanel = page.locator('.competitor-panel');
   assert.ok(await progress.evaluate(node => node.parentElement.firstElementChild === node));
@@ -200,7 +209,7 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
   assert.equal(await progress.locator('p').count(),9);
   assert.ok((await progress.locator('p').allTextContents()).every(row=>/^[^·]+ · (已完成|未完成)$/.test(row)));
   assert.equal(await page.getByRole('button',{name:/补采|重采|用现有结果继续|继续调研/}).count(),0);
-  for (let i=0; i<5; i++) await button('下一步 →').click();
+  await step(7).click();
   await panel.waitFor();
   const category = {market:'br',categoryId:'MLB5412'};
   for (const [stage, sheet, field, revised, zh] of [
@@ -242,10 +251,10 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
   await commitProject(book.file,{expectedRevision:latest.revision,stages:{title:{status:'review'}}});
   await button('标题入库').click();
   await page.getByRole('heading',{name:'详细描述 · 已确认'}).waitFor();
-  assert.equal(await button('下一步 →').count(),0);
+  assert.ok(await step(7).isDisabled());
   await page.reload();
   await page.getByRole('heading',{name:'详细描述 · 已确认'}).waitFor();
   assert.equal(await panel.count(),0);
-  assert.equal(await button('下一步 →').count(),0);
+  assert.ok(await step(7).isDisabled());
   assert.deepEqual(errors, []);
 });

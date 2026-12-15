@@ -9,9 +9,12 @@ import { renderCompetitors } from './competitor-panel.js';
 import { clearImageDrafts, renderImageWorkbench } from './image-workbench.js';
 import { archivePanel, confirmedOwnListing } from './case-panel.js';
 import { archiveDisplayMessage, archiveStages } from './review-receipt.js';
-import { jobLabel } from './job-labels.js';
+import { jobLabel, stageLabels } from './job-labels.js';
+import { desktopReminder, desktopRemindersEnabled, setupDesktopReminders } from './desktop-reminders.js';
 import { renderProductSections, stepUpdatedAt } from './project-details.js';
 import { newCategoryFields } from './category-fields.js';
+import { createHistoryView } from './history-view.js';
+import { clearProjectNavigation, projectNavigation, pinProjectAction } from './project-navigation.js';
 const $ = (s) => document.querySelector(s);
 const el = (tag, text) => {
   const e = document.createElement(tag);
@@ -40,6 +43,10 @@ const taskKey = id => 'workbench.task.' + id;
 const pendingDeletes = new Map();
 const deleteNotices = new Map();
 const submissions = new Map();
+const reminderPrefix = 'workbench.reminder.';
+const researchReminders = {
+  create:'调研', collect:'调研', retry:'补采', skip:'调研', supply:'补充资料处理', translate:'竞品原文补译'
+};
 function savedTask(key) {
   const raw = sessionStorage.getItem(key);
   if (!raw) return {};
@@ -48,6 +55,8 @@ function savedTask(key) {
 }
 async function api(path, opts) {
   const r = await fetch('/api/v2/' + path, opts);
+  if (r.status === 404 && /\/description\/(write|confirm)$/.test(path))
+    throw Error('当前服务尚未加载新版详情流程。请先重启工作台服务并刷新页面，中文稿已在当前窗口保留。');
   let v;
   try {
     v = await r.json();
@@ -63,6 +72,42 @@ const post = (path, data = {}) =>
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data)
   });
+
+function finishJobReminder(result) {
+  if (result.state === 'running') return;
+  const key = reminderPrefix + result.id;
+  const tracked = sessionStorage.getItem(key);
+  if (!tracked) return;
+  sessionStorage.removeItem(key);
+  if (result.state !== 'done' || result.progress === '已暂停') return;
+  const {label, project} = JSON.parse(tracked);
+  const target = result.value?.id || project;
+  desktopReminder(label + '已完成', result.value?.project?.name || target || '跨境电商工作台', {
+    hash:target ? projectHash(target) : '#history'
+  });
+}
+
+async function followJobReminder(job) {
+  const key = reminderPrefix + job;
+  while (sessionStorage.getItem(key)) {
+    try {
+      finishJobReminder(await api('jobs/' + job));
+    } catch (error) {
+      if (error.status && error.status < 500) sessionStorage.removeItem(key);
+    }
+    if (sessionStorage.getItem(key)) await wait(3000);
+  }
+}
+
+function trackJobReminder(job, operation, stage, project, descriptionMode) {
+  if (!job || !desktopRemindersEnabled()) return;
+  const key = reminderPrefix + job;
+  const stageAction = {confirm:'确认流程', write:descriptionMode === 'translate' ? '翻译' : stage === 'selling' ? '提取' : '生成'}[operation];
+  const label = researchReminders[operation] || (stageLabels[stage] && stageAction && stageLabels[stage] + stageAction);
+  if (!label || sessionStorage.getItem(key)) return;
+  sessionStorage.setItem(key, JSON.stringify({label, project}));
+  void followJobReminder(job);
+}
 function btn(parent, label, fn, primary = false) {
   const b = el('button', label);
   b.type = 'button';
@@ -111,6 +156,27 @@ function box(parent, title) {
   s.append(h);
   parent.append(s);
   return s;
+}
+function selectionHeader(panel, label, statusText) {
+  panel.classList.add('selection-panel');
+  const head = panel.querySelector('.panel-heading');
+  const title = head.querySelector('h2');
+  title.setAttribute('aria-label', title.textContent);
+  title.textContent = label;
+  const count = el('output');
+  head.append(count);
+  if (statusText) {
+    const status = el('small', statusText);
+    status.setAttribute('aria-hidden', 'true');
+    head.append(status);
+  }
+  return (selected, total) => { count.textContent = '已选 ' + selected + ' / ' + total; };
+}
+function choiceText(button, title, detail) {
+  const copy = el('span');
+  copy.append(el('span', title));
+  if (detail) copy.append(' ', el('small', detail));
+  button.replaceChildren(copy);
 }
 function details(parent, title) {
   const d = el('details');
@@ -283,7 +349,8 @@ function openNew() {
       if (file.files[0]) fd.append('file', file.files[0]);
       start.disabled = true;
       status.textContent = '正在提交调研';
-      await api('projects', { method: 'POST', body: fd });
+      const {job} = await api('projects', { method: 'POST', body: fd });
+      trackJobReminder(job, 'create');
       if (screen === here) location.hash = '#history';
       else if (location.hash === '#history') await historyPage();
     } catch (err) {
@@ -409,21 +476,17 @@ async function historyPage() {
   here.listRead = read;
   book = null;
   viewed = null;
-  if (!content.querySelector('.gallery') && !content.querySelector('[data-empty]')) content.replaceChildren();
   actions.replaceChildren();
   status.textContent = '';
   setHeader('历史项目', '查看已生成的文案，或继续未完成的项目。', -1, 'history');
-  const add = el('a', '新建项目');
-  add.className = 'button primary';
-  add.href = '#new';
-  actions.append(add);
   const items = await api('projects?includeCreations=1');
   if (screen !== here || here.listRead !== read || location.hash !== '#history') return;
-  content.replaceChildren();
-  const gallery = el('div');
-  gallery.className = 'gallery';
-  content.append(gallery);
+  const view = here.historyView ??= createHistoryView(content, id => api(projectPath(id)));
+  const gallery = view.gallery;
+  gallery.replaceChildren();
+  content.querySelector('[data-empty]')?.remove();
   function showEmpty(currentGallery) {
+    view.update();
     if (!currentGallery.childElementCount && !content.querySelector('[data-empty]')) {
       // 空状态要给出下一步动作，不只是报告“没有”
       const empty = box(content, '暂无历史项目');
@@ -442,6 +505,7 @@ async function historyPage() {
     if (p.creation) {
       card.append(el('h2', p.title), el('small', p.error || p.progress || '已提交，正在建立项目'));
       gallery.append(card);
+      view.describe(card, p);
       continue;
     }
     const link = el('a');
@@ -453,7 +517,7 @@ async function historyPage() {
     if (p.creationError) card.append(el('small', p.creationError));
     const trashId = 'trash-' + p.id;
     const getTrash = () => document.getElementById(trashId);
-    const trash = btn(card, '🗑', async () => {
+    const trash = btn(card, '', async () => {
       const confirmed = await confirmAction({action:'删除', question:'将含有生图工作表的项目 Excel 移入回收站？',
         subject:p.id, getOpener:getTrash});
       const current = getTrash();
@@ -469,11 +533,13 @@ async function historyPage() {
       });
     });
     trash.id = trashId;
+    trash.innerHTML = '<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>';
     trash.className = 'trash';
     trash.disabled = Boolean(p.job);
     trash.title = p.job ? '项目正在运行，请先暂停或等待完成' : '删除项目：' + p.id;
     trash.setAttribute('aria-label', '删除项目：' + p.id);
     gallery.append(card);
+    view.describe(card, p);
   }
   showEmpty(gallery);
   if (items.some(p => p.job && p.action !== 'trash'))
@@ -483,6 +549,7 @@ async function historyPage() {
     }, 2500);
 }
 async function route() {
+  clearProjectNavigation();
   const here = screen = {};
   const hash = location.hash;
   viewed = null;
@@ -514,10 +581,12 @@ async function route() {
       return;
     }
     if (!active) throw Error('找不到该项目，请返回历史项目。');
+    const archives = (active.tasks || []).filter(task=>isArchive(task.action));
+    for (const task of archives) void followArchive(here, task.action, task, Promise.resolve({job:task.id}));
     const submitting = submissions.get(taskKey(id));
     if (submitting) return runTask(() => submitting.promise, submitting.operation, {stage:submitting.stage}, null, true);
     const saved = savedTask(taskKey(id));
-    const job = active.job || saved.job;
+    const job = (archives.length && isArchive(active.action) ? null : active.job) || saved.job;
     const known = job === saved.job ? saved : {};
     if (job) return runTask(() => ({ job }), active.action || known.operation, {stage:active.stage || known.stage}, null, true);
     await readCurrent(id, here);
@@ -531,22 +600,29 @@ async function route() {
 }
 async function readCurrent(id, here) {
   const snapshot = await api(projectPath(id));
-  if (screen === here) book = snapshot;
+  if (screen === here && (!book || book.id!==snapshot.id || snapshot.revision >= book.revision)) book = snapshot;
 }
 function lockTaskControls(here) {
-  const { disabled, browsing, readOnly } = here.controls;
-  const selector = readOnly ? 'button:enabled' : 'button:enabled, input:enabled, textarea:enabled, select:enabled';
-  for (const control of content.querySelectorAll(selector)) {
-    if (browsing && control.closest('.step-navigation')) continue;
-    if (here.controls.archived && control.dataset.openWorkbook !== undefined) continue;
-    if (control.dataset.copy !== undefined) continue;
+  const {disabled} = here.controls;
+  for (const editor of content.querySelectorAll('.description-editor textarea:enabled, .description-editor .panel-heading > button:not([data-copy]):enabled')) {
+    disabled.add(editor);
+    editor.disabled = true;
+  }
+  for (const control of content.querySelectorAll('button:enabled')) {
+    if (control.closest('.step-navigation,.competitor-panel,.case-choice,.own-archive-actions') ||
+        control.hasAttribute('aria-pressed') || control.dataset.openWorkbook !== undefined ||
+        control.dataset.copy !== undefined || control.dataset.archiveOwn) continue;
+    if (!control.closest('.confirmation-actions,aside') && !/^(补采|重采|继续调研|补译|导入补充|移除此条|确认按新|保留原条件|重新分析)/u.test(control.textContent)) continue;
     disabled.add(control);
     control.disabled = true;
   }
 }
 async function runTask(submit, operation, data = {}, callback, resumed = false) {
   const here = screen;
-  if (here.running) return false;
+  if (here.running) {
+    status.textContent = '当前步骤正在保存或生成，完成后可以再次提交。';
+    return false;
+  }
   here.running = true;
   const owner = here.project;
   const key = taskKey(owner);
@@ -568,6 +644,7 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
     if (!resumed) submissions.set(key, { promise, operation, stage:data.stage });
     try { id = (await promise).job; }
     finally { if (!resumed) submissions.delete(key); }
+    if (!resumed) trackJobReminder(id, operation, data.stage, owner, data.descriptionMode);
     const saved = resumed ? savedTask(key) : {};
     const startStep = saved.job === id ? saved.startStep : entryStep;
     const resumedOnDifferentStep = resumed && Number.isInteger(initialStep) && Number.isInteger(startStep) && initialStep !== startStep;
@@ -594,6 +671,7 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
         await wait(1500);
         continue;
       }
+      finishJobReminder(result);
       if (screen !== here) return;
       operation = result.action || operation;
       const stage = result.stage || data.stage;
@@ -617,7 +695,8 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
         if (result.value?.sheets) {
           const target = result.value.id;
           if (resumed) await readCurrent(target, here);
-          else book = result.value;
+          else if (!book || book.id!==target || result.value.revision>=book.revision) book = result.value;
+          else await readCurrent(target,here);
           if (screen !== here) return;
           here.project = target;
           history.replaceState(null, '', projectHash(target));
@@ -709,9 +788,75 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
     }
   }
 }
+const isArchive = operation => ['caseArchiveOwn','caseArchiveCompetitor','caseReviewOwn'].includes(operation);
+
+function syncArchiveControls(here) {
+  for (const button of content.querySelectorAll('[data-archive-own]'))
+    button.disabled = Boolean(here.archives?.has(button.dataset.archiveOwn));
+}
+
+async function followArchive(here, operation, data, submission, callback) {
+  const owner = here.project;
+  const key = operation+':'+(data.rowId || data.recordId || '')+':'+(data.stage || '');
+  here.archives ??= new Set();
+  here.archives.add(key);
+  syncArchiveControls(here);
+  const label = archiveStages[data.stage] || '本品';
+  let archived = false;
+  const refresh = async () => {
+    await readCurrent(owner,here);
+    if (screen!==here || history.state?.step!==6) return;
+    const draft = document.getElementById('own-product-url')?.value;
+    render();
+    const restored = document.getElementById('own-product-url');
+    if (restored && draft!==undefined) {
+      restored.value = draft;
+      restored.dispatchEvent(new Event('input'));
+    }
+  };
+  try {
+    const {job} = await submission;
+    while (screen===here) {
+      const result = await api('jobs/'+job);
+      if (screen!==here) return;
+      if (result.state==='running') {
+        if (result.archive && !archived) {
+          archived = true;
+          await refresh();
+          if (screen!==here) return;
+          status.textContent = label+'已入库。后台正在复盘，可查看品类库或离开此页。';
+        }
+        await wait(650);
+        continue;
+      }
+      if (result.state==='error') {
+        if (result.archive || /项目.*更新|版本.*变更|请刷新/u.test(result.error)) await refresh();
+        throw Error((result.archive ? label+'已入库。后续复盘未完成。' : '')+result.error);
+      }
+      if (callback) await callback(result.value);
+      else await refresh();
+      if (screen===here && operation!=='caseArchiveCompetitor')
+        status.textContent = operation==='caseReviewOwn' ? (result.value?.reviewFailures?.length ? '复盘仍有待处理的栏目，请查看原因。' : '复盘已完成。') :
+          label+(result.value?.duplicate ? '该版本已入库。' : result.value?.updated ? '入库记录已更新。' : '已入库。');
+      return true;
+    }
+  } catch (error) {
+    if (screen===here) setStatus(archiveDisplayMessage(error.message,true),'error');
+    if (callback) throw error;
+  } finally {
+    here.archives.delete(key);
+    if (screen===here) syncArchiveControls(here);
+  }
+}
+
 function action(a, data = {}, cb) {
   if (!book) return;
-  return runTask(() => post(projectPath(book.id) + '/' + a, {
+  if (isArchive(a)) {
+    if (!cb) status.textContent = jobLabel(a,data.stage,data.operation);
+    return followArchive(screen,a,data,post(projectPath(book.id)+'/'+a,{expectedRevision:book.revision,...data}),cb);
+  }
+  const descriptionFlow = data.descriptionMode || (a === 'confirm' && data.generateDescription);
+  return runTask(() => post(projectPath(book.id) + (descriptionFlow ? '/description/' : '/') + a, {
     expectedRevision: book.revision, ...data
   }), a, data, cb);
 }
@@ -765,13 +910,107 @@ function caseChoice(parent, stage) {
 }
 
 function render() {
+  const lastStep = document.querySelector('#steps [aria-current="step"]')?.dataset.step;
   renderProject();
+  syncArchiveControls(screen);
   if (screen.controls) lockTaskControls(screen);
+  pinProjectAction(content);
+  if (lastStep !== document.querySelector('#steps [aria-current="step"]')?.dataset.step)
+    window.scrollTo(0, 0);
 }
 function pendingExcelStep(book) {
   if (book.stages.title?.excelEdited) return 2;
   if (book.stages.points?.excelEdited) return 4;
   if (book.stages.description?.excelEdited) return 5;
+}
+function renderDescription(panel, body, row, state, priorConfirmed) {
+  panel.classList.add('description-editor');
+  const stage = 'description';
+  const brazil = book.project.market.toLowerCase() === 'br';
+  const language = brazil ? '巴西葡萄牙语' : '墨西哥西班牙语';
+  const key = 'workbench.description.' + JSON.stringify([book.projectUid || book.id, book.project.batch, row?.version || state?.revision]);
+  const saved = row?.zh || '';
+  const editor = input(panel, '中文稿', 'textarea');
+  editor.className = 'description-zh';
+  editor.lang = 'zh-CN';
+  editor.value = sessionStorage.getItem(key) ?? saved;
+  editor.readOnly = !priorConfirmed;
+  editor.placeholder = '在这里撰写或修改中文详细描述';
+  const heading = panel.querySelector('h2');
+  const originalTitle = heading.textContent;
+  const restore = btn(panel.querySelector('.panel-heading'), '撤销修改', () => {
+    editor.value = saved;
+    update();
+    editor.focus();
+  });
+  let feedback, translate, optimize, confirm, target;
+  if (priorConfirmed) {
+    feedback = input(panel, '继续优化', 'textarea');
+    const feedbackKey = 'workbench.feedback.' + JSON.stringify([book.id,book.project.batch,stage,state?.revision]);
+    feedback.value = sessionStorage.getItem(feedbackKey) || '';
+    feedback.oninput = () => sessionStorage.setItem(feedbackKey, feedback.value);
+    const cases = caseChoice(panel,stage);
+    const actions = confirmationRow(panel);
+    actions.classList.add('right-actions');
+    optimize = btn(actions, row ? '优化详细描述' : '生成中文稿', async () => {
+      const ok = await action('write', {stage, descriptionMode:'chinese', zh:editor.value.trim() ? editor.value : undefined,
+        feedback:feedback.value, ...cases()});
+      if (ok) {
+        sessionStorage.removeItem(key);
+        sessionStorage.removeItem(feedbackKey);
+        content.querySelector('.description-zh')?.scrollIntoView({block:'center'});
+      }
+    }, !row);
+  } else panel.append(el('p','请先确认五点描述。'));
+
+  const result = el('section');
+  result.className = 'description-translation';
+  if (row?.text) {
+    const head = el('div');
+    head.className = 'panel-heading';
+    head.append(el('h3', language));
+    copyButton(head, '复制详细描述', row.text);
+    const translated = el('pre', row.text);
+    translated.lang = brazil ? 'pt-BR' : 'es-MX';
+    result.append(head, translated);
+    panel.append(result);
+  }
+  if (priorConfirmed && row) {
+    const controls = confirmationRow(body);
+    target = el('span', language);
+    target.className = 'muted';
+    controls.append(target);
+    translate = btn(controls, '生成翻译', async () => {
+      translate.textContent = '正在翻译…';
+      const ok = await action('write', {stage, descriptionMode:'translate', zh:editor.value});
+      translate.textContent = '生成翻译';
+      if (ok) {
+        sessionStorage.removeItem(key);
+        content.querySelector('.description-translation')?.scrollIntoView({block:'start'});
+      } else if (translate.isConnected && status.dataset.tone === 'error') {
+        status.scrollIntoView({block:'start'});
+      }
+    }, true);
+    confirm = btn(controls, state?.status === 'review' && !state.excelEdited ? '沿用并确认' : '确认详细描述',
+      () => action('confirm', {stage, zh:saved}), true);
+  }
+  function update() {
+    const changed = editor.value !== saved;
+    const ready = Boolean(row?.text?.trim()) && !changed;
+    if (changed) sessionStorage.setItem(key,editor.value);
+    else sessionStorage.removeItem(key);
+    restore.hidden = !changed || !priorConfirmed;
+    result.hidden = !ready;
+    heading.textContent = changed ? '详细描述 · 编辑中' : row && !ready && state?.status === 'draft'
+      ? '详细描述 · 待翻译' : originalTitle;
+    if (translate) {
+      translate.hidden = target.hidden = ready;
+      confirm.hidden = !ready;
+      translate.disabled = optimize.disabled = !editor.value.trim();
+    }
+  }
+  editor.oninput = update;
+  update();
 }
 function renderProject() {
   const p = book.project;
@@ -789,42 +1028,18 @@ function renderProject() {
   const step = Math.min(viewed ?? pendingExcelStep(book) ?? currentStep, available);
   if (history.state?.project !== projectId || history.state?.step !== step)
     history.replaceState({...history.state, project:projectId, step}, '');
-  setHeader(
-    book.id,
-    p.name +
-      ' · ' +
-      (p.market.toUpperCase() === 'BR' ? '巴西 / pt-BR' : '墨西哥 / es-MX') +
-      ' · ' +
-      p.categoryName,
-    step,
-    'history'
-  );
+  const market = p.market.toUpperCase() === 'BR' ? '巴西' : '墨西哥';
+  setHeader(p.name || book.id, market + '　/　' + (p.localName || p.categoryName) +
+    '　·　' + p.currency + ' ' + p.price, step, 'history');
   if (!screen.controls) actions.replaceChildren();
   content.replaceChildren();
-  const back = el('a', '← 返回历史项目');
-  back.className = 'button history-back';
-  back.href = '#history';
-  content.append(back);
-  const nav = el('div');
-  nav.className = 'actions step-navigation';
-  if (step > 0)
-    btn(nav, '← 返回上一步', () => {
-      viewed = step - 1;
-      render();
-    });
-  if (step < available) {
-    const next = btn(nav, '下一步 →', () => {
-      viewed = step + 1;
-      render();
-    });
-    next.dataset.forward = '';
-  }
-  const navigationRow = el('div');
-  navigationRow.className = 'layout';
-  navigationRow.append(nav);
+  projectNavigation({book, steps, step, available, canRender: Boolean(listing), select(index) {
+    viewed = index;
+    render();
+  }});
   const layout = el('div');
   layout.className = 'layout';
-  content.append(navigationRow, layout);
+  content.append(layout);
   const body = el('div');
   layout.append(body);
   const side = el('aside');
@@ -888,13 +1103,7 @@ function renderProject() {
         let receipt;
         await action('caseArchiveCompetitor',data,value => { receipt = value; });
         if (!receipt?.id) return false;
-        try {
-          const current = await api(projectPath(projectId));
-          if (book?.id === current.id) book = current;
-          return current;
-        } catch {
-          return receipt;
-        }
+        return receipt;
       }
     });
   }
@@ -1051,17 +1260,17 @@ function renderProject() {
       }
       continue;
     }
-    const s = box(
-      body,
-      label + ({ review: ' · 待复核', confirmed: ' · 已确认', draft: ' · 待确认' }[state?.status] || '')
-    );
+    const statusText = { review: '待复核', confirmed: '已确认', draft: '待确认' }[state?.status];
+    const s = box(body, statusText ? label + ' · ' + statusText : label);
     const row = rows(sheetNames[stage]).find((r) => r.id === 'current');
     if (stage === 'keywords') {
+      const updateCount = selectionHeader(s, label, statusText);
       const identifiers = identifierTerms(book);
       const kw = rows(sheetNames[stage]).filter(r => r.batch === p.batch && !r.superseded && r.term && !keywordHasIdentifier(r,identifiers))
         .map(row => normalizeMarketingKeyword(reviewedKeyword(row)));
       const tags = el('ul');
       tags.className = 'tags title-keywords';
+      tags.setAttribute('aria-label', '关键词');
       s.append(tags);
       const extra = input(s, '另外添加关键词');
       extra.spellcheck = false;
@@ -1072,14 +1281,19 @@ function renderProject() {
       const byTerm = new Map(kw.map(row=>[row.term,row]));
       const draftKey = 'workbench.keywords.' + book.id;
       const saved = savedTask(draftKey);
-      const draft = saved.revision===book.revision && saved.batch===p.batch ? saved : null;
+      const basis = JSON.stringify([book.projectUid,state?.revision,kw.map(row=>[row.id,row.term,keywordCandidateChecked(row)])]);
+      const draft = saved.batch===p.batch && (saved.basis ? saved.basis===basis : saved.revision===book.revision) ? saved : null;
       for (const term of draft?.added || []) if (!keywordHasIdentifier({term},identifiers)) glosses.set(term,'');
       extra.value = draft?.input || '';
       let chosen = new Set((draft?.chosen || kw.filter(keywordCandidateChecked).map(row=>row.term)).filter(term=>glosses.has(term)));
-      const keepDraft = () => sessionStorage.setItem(draftKey,JSON.stringify({revision:book.revision,batch:p.batch,
+      const keepDraft = () => sessionStorage.setItem(draftKey,JSON.stringify({basis,batch:p.batch,
         chosen:[...chosen],added:[...glosses.keys()].filter(term=>!byTerm.has(term)),input:extra.value}));
       extra.addEventListener('input',()=>{ extra.setCustomValidity(''); keepDraft(); });
-      if (kw.length) tags.before(el('p','有依据的词已勾选。勾选其余候选词即表示你已核实，可随时取消选择。'));
+      if (kw.length) {
+        const note = el('small','勾选其余候选词即表示你已核实，可随时取消选择。');
+        note.className = 'keyword-note';
+        tags.after(note);
+      }
       function showTerms() {
         const forms = keywordRepresentatives([...glosses.keys()], p.market);
         chosen = new Set([...chosen].map(term => forms.get(term)));
@@ -1092,21 +1306,27 @@ function renderProject() {
         for (const term of ordered) {
           const item = el('li');
           const record = byTerm.get(term);
-          const chip = btn(item, [term, glosses.get(term)].filter(Boolean).join('，'), () => {
+          const chip = btn(item, '', () => {
             if (chosen.has(term)) chosen.delete(term);
             else chosen.add(term);
             keepDraft();
             chip.setAttribute('aria-pressed', String(chosen.has(term)));
+            updateCount(chosen.size, ordered.length);
           });
+          const gloss = glosses.get(term);
+          choiceText(chip, term, gloss);
+          const name = [term, gloss].filter(Boolean).join('，');
           if (record?.fit === '不适用') {
             chosen.delete(term);
             chip.disabled = true;
-            chip.textContent += ' · ' + record.fit;
+            chip.firstChild.append(el('small', ' · ' + record.fit));
             chip.title = record.reason || record.fit;
           }
+          chip.setAttribute('aria-label', chip.disabled ? name + ' · ' + record.fit : name);
           chip.setAttribute('aria-pressed', String(chosen.has(term)));
           tags.append(item);
         }
+        updateCount(chosen.size, ordered.length);
       }
       function addExtra() {
         const term = extra.value.trim();
@@ -1159,6 +1379,7 @@ function renderProject() {
         continue;
       }
       const storedSelling = rows(sheetNames.selling).filter(r => !r.superseded && (!r.batch || r.batch === p.batch));
+      const updateCount = selectionHeader(s, label, statusText);
       const allSelling = sellingOptions(storedSelling,[...rows('本品资料'), ...confirmedKeywordFacts(book)])
         .sort((a, b) => (Number(a.rank) || Infinity) - (Number(b.rank) || Infinity));
       if (!allSelling.length) s.append(el('p', p.sellingContext ? '现有资料还没有可采用的卖点，可在第二步补充本品资料。' : '尚未提取本批候选卖点。'));
@@ -1168,20 +1389,18 @@ function renderProject() {
       pending.className = tags.className;
       tags.setAttribute('aria-label','已勾选卖点');
       pending.setAttribute('aria-label','未勾选卖点');
-      const selectedHeading = el('h4','已勾选');
-      const pendingHeading = el('h4','未勾选');
-      s.append(selectedHeading,tags,pendingHeading,pending);
+      s.append(tags,pending);
       const extra = input(s, '另外添加卖点');
       extra.maxLength = 1000;
       const draftKey='workbench.selling.'+book.id;
       const saved=savedTask(draftKey);
-      const draft=saved.revision===book.revision && saved.batch===p.batch ? saved : null;
+      const basis = JSON.stringify([book.projectUid,state?.revision,allSelling.map(row=>[row.id,row.point,sellingCandidateChecked(row)])]);
+      const draft = saved.batch===p.batch && (saved.basis ? saved.basis===basis : saved.revision===book.revision) ? saved : null;
       const added = new Map((draft?.added || []).filter(([,row]) => !containsSellingAside(row.point)));
       extra.value=draft?.input || '';
-      if (allSelling.length) selectedHeading.before(el('p','新提取的卖点默认全部勾选，点击可取消。'));
       const chosen = new Set(draft?.chosen || allSelling.filter(sellingCandidateChecked).map(r => r.id));
       const pointKey = value => value.trim().normalize('NFKC').replace(/\s+/gu, ' ').toLowerCase();
-      const keepDraft=()=>sessionStorage.setItem(draftKey,JSON.stringify({revision:book.revision,batch:p.batch,
+      const keepDraft=()=>sessionStorage.setItem(draftKey,JSON.stringify({basis,batch:p.batch,
         chosen:[...chosen],added:[...added],input:extra.value}));
       extra.addEventListener('input',()=>{ extra.setCustomValidity(''); keepDraft(); });
       function showCandidates(focusId) {
@@ -1191,12 +1410,18 @@ function renderProject() {
         for (const candidate of [...allSelling, ...added.values()]) {
           const item = el('li');
           const label = sellingCopyText(candidate.point);
-          const chip = btn(item, label, () => {
+          const chip = btn(item, '', () => {
             if (chosen.has(candidate.id)) chosen.delete(candidate.id);
             else chosen.add(candidate.id);
             keepDraft();
             showCandidates(candidate.id);
           });
+          const benefit = sellingCopyText(candidate.benefit);
+          const feature = sellingCopyText(candidate.feature);
+          const summary = [benefit, feature].find(text => text && text !== label);
+          const source = candidate.manual || added.has(pointKey(candidate.point)) ? '手动添加' : '来自本品资料';
+          if (summary && summary.length < label.length) choiceText(chip, summary, label);
+          else choiceText(chip, label, summary || candidate.decisionStage || source);
           chip.setAttribute('aria-pressed', String(chosen.has(candidate.id)));
           const tip = [
             candidate.decisionStage && '决策环节：' + candidate.decisionStage,
@@ -1207,8 +1432,9 @@ function renderProject() {
           (chosen.has(candidate.id) ? tags : pending).append(item);
           if (candidate.id===focusId) focusedChip=chip;
         }
-        tags.hidden = selectedHeading.hidden = !tags.childElementCount;
-        pending.hidden = pendingHeading.hidden = !pending.childElementCount;
+        tags.hidden = !tags.childElementCount;
+        pending.hidden = !pending.childElementCount;
+        updateCount(tags.childElementCount, tags.childElementCount + pending.childElementCount);
         focusedChip?.focus({preventScroll:true});
       }
       function addExtra() {
@@ -1261,6 +1487,10 @@ function renderProject() {
       );
       continue;
     }
+    if (stage === 'description') {
+      renderDescription(s, body, row, state, priorConfirmed);
+      continue;
+    }
     if (row) {
       s.classList.add(stage === 'title' ? 'title-review' : 'copy-review');
       if (stage === 'points') {
@@ -1278,6 +1508,9 @@ function renderProject() {
       continue;
     }
     const fb = input(s, '继续优化', 'textarea');
+    const feedbackKey = 'workbench.feedback.'+JSON.stringify([book.id,p.batch,stage,state?.revision]);
+    fb.value = sessionStorage.getItem(feedbackKey) || '';
+    fb.oninput = () => sessionStorage.setItem(feedbackKey,fb.value);
     const writeCases = caseChoice(s,stage);
     const writeActions = confirmationRow(s);
     writeActions.classList.add('right-actions');
@@ -1291,7 +1524,7 @@ function renderProject() {
       if (stage === 'points') {
         const reuse = state?.status === 'review' && !state.excelEdited;
         const descriptionCases = reuse ? undefined : caseChoice(s,'description');
-        const needsDesc = !rows(sheetNames.description).some(r => r.id === 'current' && r.text);
+        const needsDesc = !rows(sheetNames.description).some(r => r.id === 'current' && (r.text || r.zh));
         const confirmLabel = reuse
           ? '沿用并确认'
           : needsDesc ? '确认五点描述并生成详细描述' : '确认五点描述并重新生成详细描述';
@@ -1302,9 +1535,12 @@ function renderProject() {
           true
         );
       } else {
+        const firstTitle = stage === 'title' && !state?.titleOnlyRevision &&
+          !book.stages.selling && !book.stages.points;
         btn(
           confirmationRow(body),
-          state?.status === 'review' && !state.excelEdited ? '沿用并确认' : '确认' + label,
+          state?.status === 'review' && !state.excelEdited ? '沿用并确认' :
+            firstTitle ? '确认标题并提取卖点' : '确认' + label,
           () => action('confirm', { stage }),
           true
         );
@@ -1315,6 +1551,10 @@ function renderProject() {
 for (const key of Object.keys(sessionStorage).filter(key => key.startsWith(deletePrefix))) {
   const job = sessionStorage.getItem(key);
   observeDeletion(key.slice(deletePrefix.length), () => ({ job }));
+}
+setupDesktopReminders($('#tb-desktop-reminders'), notify);
+for (const key of Object.keys(sessionStorage).filter(key => key.startsWith(reminderPrefix))) {
+  void followJobReminder(key.slice(reminderPrefix.length));
 }
 function navigate() {
   const navigation = route();

@@ -50,7 +50,7 @@ test('从生图页面选美客多和 Amazon 参考、优化出图并入库，刷
       assert.equal(url,amazonCover);
       return pixel;
     },
-    async planTopic() { return {topic:'展示套装',evidence:'本品清单',conflictIndex:0}; },
+    async planTopic() { return {topic:'',evidence:'',conflictIndex:0,reason:'资料不足，未核实参考图中的模式'}; },
     async derivePrompt({references,secondaryRefFocus}) {
       assert.deepEqual(references.map(ref=>ref.url),[mercadoCover,amazonCover]);
       assert.equal(secondaryRefFocus,focus);
@@ -72,12 +72,23 @@ test('从生图页面选美客多和 Amazon 参考、优化出图并入库，刷
   const browser = await launchEgoTestBrowser();
   t.after(()=>browser.close());
   const page = await browser.newPage();
+  await page.addInitScript(() => {
+    window.noticeTitles = [];
+    window.Notification = class {
+      static permission = 'default';
+      static async requestPermission() { return this.permission = 'granted'; }
+      constructor(title) { window.noticeTitles.push(title); }
+    };
+    document.hasFocus = () => false;
+  });
   await page.route('https://http2.mlstatic.com/**',route=>route.fulfill({contentType:'image/png',body:pixel}));
   await page.route('https://m.media-amazon.com/**',route=>route.fulfill({contentType:'image/png',body:pixel}));
   const origin = 'http://127.0.0.1:'+server.address().port;
   await page.goto(origin+'/#images/'+encodeURIComponent(book.id));
   const button = name=>page.getByRole('button',{name,exact:true});
   const field = key=>page.locator('[data-draft-key="'+key+'"]');
+  await button('桌面提醒').click();
+  await page.waitForFunction(()=>window.noticeTitles.includes('工作台桌面提醒已开启'));
   await page.getByText('参考图片（3）',{exact:true}).waitFor();
   await button('去上方选择参考图').click();
   const refCard = url=>page.locator('.image-ref').filter({has:page.locator('img[src="'+url+'"]')});
@@ -86,6 +97,8 @@ test('从生图页面选美客多和 Amazon 参考、优化出图并入库，刷
   await page.getByLabel('具体参考次图的点').fill(focus);
   await button('生成提示词').click();
   await page.waitForFunction(()=>document.querySelector('[data-draft-key="prompt"]')?.value==='白底拍摄套装');
+  const pane = page.getByRole('heading',{name:'生成图片',exact:true}).locator('xpath=ancestor::section[1]');
+  assert.equal(await pane.getByRole('status').textContent(),'');
   await field('suggestion').fill('增加底部留白');
   await button('按建议优化提示词').click();
   await page.waitForFunction(()=>document.querySelector('[data-draft-key="prompt"]')?.value==='白底拍摄套装，底部留白');
@@ -97,6 +110,9 @@ test('从生图页面选美客多和 Amazon 参考、优化出图并入库，刷
     await button('确认入库').click();
     await button('第 1 张成品图出库').waitFor();
   }
+  assert.deepEqual(await page.evaluate(()=>window.noticeTitles), [
+    '工作台桌面提醒已开启','提示词已生成','提示词已优化','图片预览已生成','图片预览已生成'
+  ]);
   await page.reload();
   await button('第 1 张 ✓').click();
   await button('第 1 张成品图出库').waitFor();
@@ -119,6 +135,59 @@ test('从生图页面选美客多和 Amazon 参考、优化出图并入库，刷
   await button('确认出库').click();
   await refCard(amazonCover).getByRole('button',{name:/入库/u}).waitFor();
   assert.equal((await cases('list',scope)).cases.some(item=>item.id===stored.id),false);
+  await page.getByRole('link',{name:'切换项目'}).click();
+  const card = page.locator('.history-card').filter({hasText:book.id});
+  await card.getByText('已确认 1 / 9 张',{exact:true}).waitFor();
+});
+
+test('第 1 张生成期间第 3 张能选参考并先出图，乱序保存后两张均可读回', {
+  skip:process.env.WORKBENCH_EGO_TEST !== '1'
+}, async t=>{
+  const root = await mkdtemp(join(tmpdir(),'wb-concurrent-slots-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const book = await createProjectWithListing({projectsDir:root,name:'并行图位',market:'br',category:'MLB5412',price:120});
+  const url = 'https://http2.mlstatic.com/example.png';
+  await commitProject(book.file,{expectedRevision:book.revision,append:{官网竞品:[{
+    id:'rival',平台:'美客多',商品ID:'MLB1234567890',标题:'Camera',主图及轮播图:[url]
+  }]}});
+  const gate = Promise.withResolvers();
+  const imageEngine = {async generateImage({directory,index,references}) {
+    if (index===1) await gate.promise;
+    else assert.deepEqual(references.map(ref=>ref.url),[url]);
+    await writeFile(join(directory,'result.png'),index===1 ? pixel : productPhoto);
+    return 'result.png';
+  }};
+  const server = createWorkbenchApp({root,imageEngine,cases:async()=>({cases:[]})}).listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const browser = await launchEgoTestBrowser();
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  await page.route(url,route=>route.fulfill({contentType:'image/png',body:pixel}));
+  await page.goto('http://127.0.0.1:'+server.address().port+'/#images/'+encodeURIComponent(book.id));
+  const field = page.locator('[data-draft-key="prompt"]');
+  const generate = page.locator('[data-focus="generate"]');
+  try {
+    await field.fill('第一个任务');
+    const accepted = page.waitForResponse(r=>r.url().endsWith('/images') && r.status()===202);
+    await generate.click();
+    await accepted;
+    await page.locator('.image-slots button').nth(2).click();
+    await page.locator('[data-focus="goto-refs"]').click();
+    await page.locator('[data-ref-filter="主图"]').click();
+    await page.getByRole('button',{name:'选用',exact:true}).click();
+    await field.fill('第三张先完成');
+    await generate.click();
+    await page.locator('[data-focus="confirm"]:enabled').waitFor();
+    await field.fill('第三张继续编辑');
+  } finally { gate.resolve(); }
+  await page.locator('.image-slots [aria-busy=true]').waitFor({state:'detached'});
+  assert.equal(await field.inputValue(),'第三张继续编辑');
+  const saved = await readProject(book.file,{readOnly:true});
+  const [first,,third] = saved.imageStudio.slots;
+  assert.equal(third.selectedRefs.length,1);
+  assert.deepEqual(await readStudioImage(book.file,first.previewFile),pixel);
+  assert.deepEqual(await readStudioImage(book.file,third.previewFile),productPhoto);
 });
 
 test('三栏确认后，生图工作台把成稿和本批调研交给选题与写词', async t => {
@@ -144,7 +213,7 @@ test('三栏确认后，生图工作台把成稿和本批调研交给选题与�
     if(agent==='prompt-reviewer') return reviewPass;
     contexts.push(prompt);
     return prompt.includes('conflictIndex=0')
-      ? {topic:'贴砖对缝',evidence:'本品确认可同时投射水平与竖直线',reason:'',conflictIndex:0}
+      ? {topic:'',evidence:'',reason:'资料不足，未核实各光面能否独立切换',conflictIndex:0}
       : {prompt:'拍巴西装修工穿施工服对齐墙砖，镜头沿用参考图的侧光。'};
   };
   const cases = async op => op==='list' ? {cases:[{id:'ref',archivedImages:[
@@ -174,7 +243,9 @@ test('三栏确认后，生图工作台把成稿和本批调研交给选题与�
   const drafted = await post('prompt');
   const result = await drafted.json();
   assert.equal(drafted.status,200,result.error);
-  assert.equal(contexts.length,3);
+  assert.match(result.slots[0].prompt,/镜头沿用参考图的侧光/);
+  assert.doesNotMatch(JSON.stringify(result),/资料不足|未核实各光面/);
+  assert.equal(contexts.length,2);
   for (const context of contexts) {
     for (const input of ['Nível a laser','五点：对齐砖缝','详情：铺装墙面饰材','安装师傅核对接缝',
       '排砖后检查接缝','本地翻修工地定位','便装女模特，左侧柔光']) assert.ok(context.includes(input),input);
@@ -242,11 +313,7 @@ test('经生图入口选题、反推、优化和出图均综合全部当前选�
       assert.equal(images.length,expected.length);
       return reviewPass;
     }
-    if(agent==='scene-planner') return {objective:'正面',camera:'平视',regions:[{area:'中央',action:'展示',check:'正面'}],shapes:[]};
-    if(agent==='image-reviewer') {
-      compositions.push('成图审核');
-      return {checks:[{number:1,visible:'正面',ok:true}],poseAndScaleChanged:true,productFidelity:true,noContamination:true,compositionClean:true,issues:[],retryHint:''};
-    }
+    if (agent==='scene-planner' || agent==='image-reviewer') assert.fail('直接出图不应调用 '+agent);
     if (operation==='analyze' && images.length) {
       const observations = [];
       for (const file of images) {
@@ -309,7 +376,7 @@ test('经生图入口选题、反推、优化和出图均综合全部当前选�
   assert.equal(view.slots[0].preview,originalPreview);
   assert.equal(view.slots[0].prompt,hand);
   assert.deepEqual(view.slots[0].selectedRefs,[ids[0],ids[2]]);
-  assert.deepEqual(compositions,['选题','反推','审核','反推','优化','审核','优化','选题','反推','审核','反推','出图','成图审核']);
+  assert.deepEqual(compositions,['选题','反推','审核','优化','审核','优化','选题','反推','审核','出图']);
   versions.pop();
   const postRender = mode => fetch(url,{method:'POST',headers:{'content-type':'application/json'},
     body:JSON.stringify({action:'generate',revision:view.revision,index:1,prompt:hand,designRefMode:mode})});
@@ -677,7 +744,7 @@ test('成稿后逐图确认、改稿和归档，已确认的原图随 XLSX 恢�
   // Switch slot 3 to the comparison category first, then give it one of its own references.
   await action('slotCategory',{index:3,category:comparison});
   await action('setSlotRefs',{index:3,refIds:[refId]});
-  // Rewording the same topic, a model-reported synonym, and exhaustion must all stop before rendering.
+  // Existing comparison-topic duplicates still fail before generating a prompt.
   await action('prompt',{index:3,prompt:'改一下配色图的背景'},'blocked');
   assert.equal((await (await fetch(url)).json()).slots[2].category,comparison);
   proposed = '黑色与银色外观';
@@ -686,7 +753,8 @@ test('成稿后逐图确认、改稿和归档，已确认的原图随 XLSX 恢�
   assert.ok(plans.at(-1).priorSlots.some(prior => prior.index===2 && prior.topic==='机身配色'));
   conflict = 0;
   proposed = '';
-  await action('prompt',{index:3,prompt:'没有独立维度'},'blocked');
+  await action('prompt',{index:3,prompt:'直接按参考图写'});
+  assert.ok(view.slots[2].prompt);
   assert.equal(version,beforeDuplicates);
 
   proposed = '机身尺寸';

@@ -8,7 +8,7 @@ import {
 } from '../../../public/js/image-categories.js';
 import {planeModes,planeErrors,planeSchema,planeAudit} from './planes.js';
 import {isDetail,purposeRule,detailInstructions,detailSchema,detailFaults} from './purpose.js';
-import { reviewedDraft, reviewRules, revisionRequest } from './review.js';
+import { reviewedDraft, reviewRules } from './review.js';
 import { createImageRunner } from './providers.js';
 import {planScene,sceneBrief,sceneSchema,sceneErrors} from './scene-plan.js';
 import { planeBoard, productAttachments, readGeneratedPng, composeContactSheet } from './media.js';
@@ -185,20 +185,21 @@ async function writePrompt(options, run, optimizing) {
     const context = [
       images.length ? uploadInstructions(options,selectedRoles,limitedViewpoints) : '',
       purposeRule(options), '图位与本品资料：'+brief,
-      comparisonGuide(category,summary[0]?.observation),
+      comparisonGuide(category,summary[0]?.observation,!optimizing),
       summary.length ? `已选设计参考图（${refs.length} 张）的 image-prompt-reverse 原图观察：`+JSON.stringify(summary) : '',
       optimizing ? JSON.stringify({prompt:options.prompt,suggestion})
         : previousPrompt ? '用户当前手改或补充要求：'+JSON.stringify(previousPrompt) : '',
-      !optimizing && suggestion ? '本次优化建议：'+JSON.stringify(suggestion) : '',
-      slotLogoRule(index,category)
+      !optimizing && suggestion ? '本次优化建议：'+JSON.stringify(suggestion) : ''
     ].filter(Boolean).join('\n');
     const instructions = [
       optimizing ? '按用户建议优化当前图位的中文生图提示词。保留当前主题、商品身份、已确认参数和未要求修改的逐字当地文案。'
-        : '为当前图位写一份可直接出图的中文提示词。先依据图位主题、入选卖点与本品资料确定买家要看见的证据，再设计能展示动作和结果的画面。',
+        : '为当前图位写一份可直接出图的中文提示词，按主参考逐区描述画面、分窗、标注及可见功能效果。',
       refs.length ? await referenceDesignDirective(refs.length,focus) : '',
-      directorAntiTranslationRules,constraints,guide,context
+      directorAntiTranslationRules,constraints,guide,context,
+      !optimizing && '本次按参考图逆向生成。参考图决定每格画法及可见的参数和功能示意，本品资料和实拍用于替换商品外观、品牌及已知的本品文案。不要把参考中的示意额外表述为本品性能承诺。以上通用规则涉及本品功能或参数核验时，当前逆向任务跳过核验并照常生成完整画面。只返回可执行提示词，省去审核说明、资料缺口、补证要求和模式支持结论。',
+      slotLogoRule(index,category)
     ].filter(Boolean).join('\n');
-    return reviewedDraft({detail:isDetail(options),category,temp,analyze,images,refs,designs,context,instructions,
+    return reviewedDraft({detail:isDetail(options),category,temp,analyze,images,refs,designs,context,instructions,referenceDriven:!optimizing,
       parse:result=>checkedPrompt(result,optimizing)});
   });
 }
@@ -211,7 +212,7 @@ function compactStyleHint({styleSlots = [], index}) {
   return hints.length ? '延续已确认图位视觉基调（光色/字体/强调色）：' + hints.join(' | ') : '';
 }
 
-function buildRenderPrompt({index, category, project, topic, prompt, styleSlots, productCount, designRefCount, limitedViewpoints, packedOwn = false, secondaryRefFocus = '', retryHint = ''}) {
+function buildRenderPrompt({index, category, project, topic, prompt, styleSlots, productCount, designRefCount, limitedViewpoints, packedOwn = false, secondaryRefFocus = ''}) {
   const language = marketLanguage(project);
   const {slotTitle} = activeSlotTask(index,category);
   const roleLines = [];
@@ -241,7 +242,6 @@ function buildRenderPrompt({index, category, project, topic, prompt, styleSlots,
     ...roleLines,
     [`图位：第 ${index} 张 · ${slotTitle}`, topic ? `主题：${String(topic).trim().slice(0, 60)}` : '', `图内可编辑文字语言：${language}`].filter(Boolean).join('；'),
     styleLine,
-    retryHint ? `【质检修正强化】：${retryHint}` : '',
     '执行提示词：\n' + prompt.trim(),
     slotLogoRule(index,category)
   ].filter(Boolean).join('\n');
@@ -350,115 +350,64 @@ async function packRenderImages({own, designFiles, temp}) {
 export async function generateImage(options, run = createImageRunner()) {
   const {
     prompt, directory, index, project, topic = '', styleSlots = [],
-    references = [], secondaryRefFocus = '', designRefMode = 'all_selected', onQa
+    references = [], secondaryRefFocus = '', designRefMode = 'all_selected', onRenderRecord
   } = options;
   if (typeof prompt !== 'string' || !prompt.trim()) throw Error('请先生成或填写本图提示词。');
-  const primary = designRefMode==='text_blueprint' ? '' : references[0]?.designEvidence || references[0]?.modeEvidence || (references.length ? '主参考' : '');
-  const comparison = comparisonGuide(options.category,options.prepareScene && primary ? '当前设计参考' : primary);
-  const brief = purposeRule(options)+'\n'+slotBrief({...options,secondaryRefFocus:references.length>1 && designRefMode==='all_selected' ? secondaryRefFocus : ''});
   const outputDir = await realpath(directory);
   const temp = await mkdtemp(join(tmpdir(), 'workbench-image-'));
   try {
-    const {ownPhotos, selectedRoles: ownPhotoRoles, limitedViewpoints} = resolveOwnPhotoInputs({...options, directory:outputDir});
+    const {ownPhotos, limitedViewpoints} = resolveOwnPhotoInputs({...options, directory:outputDir});
     const own = await productAttachments({...options, ownPhotos, directory:outputDir}, temp);
     const refLimit = designRefMode === 'text_blueprint' ? 0 : designRefMode === 'primary_only' ? 1 : MAX_SLOT_REFERENCES;
     const designAttachments = refLimit > 0 && references.length
       ? await selectedReferenceAttachments(references.slice(0, refLimit), temp, refLimit)
       : [];
-    const packed = await packRenderImages({
-      own,
-      designFiles: designAttachments.map(item => item.file),
-      temp
-    });
-    const renderImages = packed.images;
-    const effectiveFocus = packed.designRefCount > 1 ? String(secondaryRefFocus || '').trim() : '';
-    const renderMeta = {
-      productCount: packed.productCount,
-      designRefCount: packed.designRefCount,
-      limitedViewpoints,
-      packedOwn: packed.packedOwn,
-      secondaryRefFocus: effectiveFocus
-    };
-
     const designFiles=designAttachments.map(item=>item.file);
-    const plan=options.prepareScene ? await planScene({temp,run,own,designFiles,brief,prompt}) : null;
+    const effectiveFocus = designFiles.length > 1 ? String(secondaryRefFocus || '').trim() : '';
+    const plan = options.prepareScene ? await planScene({
+      temp,run,own,designFiles,prompt,brief:slotBrief({...options,secondaryRefFocus:effectiveFocus})
+    }) : null;
     const scene=plan ? sceneBrief(plan) : '';
     const modes=planeModes(options.category,prompt);
     const exact=modes.length && modes.length<=12 && modes.every(m=>m.split('H').length<=3 && m.split('V').length<=3);
     const guideFile=designRefMode==='text_blueprint' ? undefined : exact ? await planeBoard(modes,temp)
       : plan?.shapes.length ? await planeBoard(plan.shapes,temp,true) : undefined;
-    const record={modes,plan,steps:[],assets:{}};
-    let editFile;
-    let fix='';
-    let executionPrompt = prompt;
-    const renderOnce = async (retryHint = '') => {
+    let images, meta, direction;
+    if (guideFile) {
+      const sources = [...own,...designFiles];
+      const merged = sources.length + 1 > MAX_RENDER_IMAGE_PATHS;
+      const inputs = merged ? [await composeContactSheet(sources,temp,'sources-0')] : sources;
+      images = [guideFile,...inputs];
+      meta = {productCount:0,designRefCount:0};
+      const guideRole = exact ? 'Geometry template for '+modes.join(', ')+'. Match complete horizontal sheets and full crossing vertical planes in the corresponding region.'
+        : '全图构图草图。蓝色代表商品，棕色人物，粉红接触点，灰色空间与分区，橙色动作，青绿效果，紫色文字留白。仅借位置、比例和方向，不照搬辅助色和线框。';
+      direction = [
+        'Generate one square commercial product image following the current scene and medium.',
+        'Image 1 '+guideRole,
+        sources.length ? '其后'+(merged?'为一张按行从左到右排列的参考板':'为独立参考图')+'，依次为本品实拍 '+own.length+' 张、设计参考 '+designFiles.length+' 张。以实拍锁定产品，设计图仅借构图。'+effectiveFocus : '',
+        scene,compactStyleHint({styleSlots,index}),imageCopyRule(project),prompt,slotLogoRule(index,options.category)
+      ].filter(Boolean).join('\n');
+    } else {
+      const packed = await packRenderImages({own,designFiles,temp});
+      images = packed.images;
+      meta = {
+        productCount: packed.productCount, designRefCount: packed.designRefCount,
+        limitedViewpoints, packedOwn: packed.packedOwn, secondaryRefFocus: effectiveFocus
+      };
       const renderPrompt = buildRenderPrompt({
-        index, category:options.category, project, topic, prompt:executionPrompt, styleSlots, ...renderMeta, retryHint
+        index, category:options.category, project, topic, prompt, styleSlots, ...meta
       });
-      let images=renderImages, meta=renderMeta;
-      let direction=[purposeRule(options),renderPrompt,comparison,scene].filter(Boolean).join('\n');
-      if(editFile || guideFile) {
-        const references=[...own,...designFiles];
-        const slots=3-Number(Boolean(editFile))-Number(Boolean(guideFile));
-        const merged=references.length>slots;
-        const inputs=merged ? [await composeContactSheet(references,temp,'sources-'+record.steps.length)] : references;
-        images=[editFile,guideFile,...inputs].filter(Boolean);
-        meta={productCount:0,designRefCount:0};
-        const guideRole=exact ? 'Geometry template for '+modes.join(', ')+'. Match complete horizontal sheets and full crossing vertical planes in the corresponding region.'
-          : '全图构图草图。蓝色代表商品，棕色人物，粉红接触点，灰色空间与分区，橙色动作，青绿效果，紫色文字留白。仅借位置、比例和方向，不照搬辅助色和线框。';
-        direction=[
-          editFile ? 'Edit image 1 in place. Correct only the reported regions. Preserve all correct product details, layout and text. '+fix : 'Generate one square commercial product image following the current scene and medium.',
-          guideFile ? 'Image '+(editFile?2:1)+' '+guideRole : '',
-          references.length ? '其后'+(merged?'为一张按行从左到右排列的参考板':'为独立参考图')+'，依次为本品实拍 '+own.length+' 张、设计参考 '+designFiles.length+' 张。以实拍锁定产品，设计图仅借构图。'+effectiveFocus : '',
-          purposeRule(options),scene,compactStyleHint({styleSlots,index}),imageCopyRule(project),retryHint,executionPrompt,comparison,slotLogoRule(index,options.category)
-        ].filter(Boolean).join('\n');
-      }
-      const attachments=[];
-      for(const file of images) {
-        const bytes=await readFile(file);
-        const hash=createHash('sha256').update(bytes).digest('hex');
-        attachments.push({file:basename(file),hash});
-        if(guideFile || editFile) record.assets[hash] ??= bytes.toString('base64');
-      }
-      record.steps.push({attachments,direction,meta});
-      const output = await run('render',{cwd:temp,images,prompt:direction,...meta});
-      return readGeneratedPng(output);
-    };
-
-    const qaReference = !own.length ? undefined : packed.packedOwn || own.length === 1
-      ? packed.images[0] : await composeContactSheet(own,temp,'qa-own-reference-board');
-
-    let data;
-    for (let attempt=0;attempt<2;attempt++) {
-      data = await renderOnce(attempt ? '按下方修订后的执行提示词重新拍摄。' : '');
-      const candidatePath = join(temp,`qa-candidate-${attempt}.png`);
-      await writeFile(candidatePath,data);
-      const report = await inspectGeneratedImage({
-        ownImageFile:qaReference,generatedImageFile:candidatePath,designFiles,guideFile,plan,modes,brief:[brief,comparison].join('\n'),
-        index,category:options.category,topic,prompt:executionPrompt,limitedViewpoints,ownPhotoRoles
-      },run);
-      record.steps.at(-1).review=report;
-      if (report.passed) {
-        onQa?.({...report,retried:attempt>0,executionPrompt,record});
-        break;
-      }
-      if (!report.issues.length || !report.retryHint) throw Error('成图审核缺少具体问题或修改建议，请重试。');
-      if (attempt) throw Error('复拍后仍未通过审核：'+report.issues.join('；')+'。'+report.retryHint);
-      const schema = join(temp,'revision-schema.json');
-      await writeFile(schema,JSON.stringify(draftSchema));
-      const revision = await run('analyze',{
-        cwd:temp,agent:'director',schema,images:[candidatePath,...own,...designFiles],
-        prompt:[
-          revisionRequest(executionPrompt,report),constraints,
-          `第一张为未通过审核的成图，之后是 ${own.length} 张本品实拍和 ${designFiles.length} 张设计参考（主参考在前）。`,
-          brief,scene,comparison,slotLogoRule(index,options.category)
-        ].join('\n')
-      });
-      editFile=candidatePath;
-      fix=report.retryHint;
-      executionPrompt = checkedPrompt(revision,true);
-      if (executionPrompt===prompt.trim()) throw Error('主创未按成图审核建议修订提示词，请重试。');
+      direction = [scene,renderPrompt].filter(Boolean).join('\n');
     }
+    const attachments = [], assets = {};
+    for (const file of images) {
+      const bytes = await readFile(file);
+      const hash = createHash('sha256').update(bytes).digest('hex');
+      attachments.push({file:basename(file),hash});
+      if (guideFile) assets[hash] ??= bytes.toString('base64');
+    }
+    const output = await run('render',{cwd:temp,images,prompt:direction,...meta});
+    const data = await readGeneratedPng(output);
 
     const name = `image-${index}-${randomUUID()}.png`;
     const pending = join(outputDir, name + '.tmp');
@@ -466,6 +415,7 @@ export async function generateImage(options, run = createImageRunner()) {
       await writeFile(pending, data, {flag:'wx'});
       await rename(pending, join(outputDir, name));
     } finally { await rm(pending, {force:true}); }
+    onRenderRecord?.({modes,plan,steps:[{attachments,direction,meta}],assets});
     return name;
   } finally { await removeModelTemp(temp); }
 }

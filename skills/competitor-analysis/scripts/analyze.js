@@ -250,22 +250,30 @@ export async function analyzeBook(book,{ask=askWorkbench,saveReviewBatches,progr
   const byFact=new Map(facts.map(f=>[f.id,f]));
   const confirmed=new Set(material.filter(f=>!f.supplierQuestion).map(f=>normalize(f.field)));
   const answered=material.filter(f=>f.supplierQuestion && clean(f.value));
-  const reviewRows=await analyzeReviews(batchRows(book,'评论原文'),project.batch,ask,{
-    checkpoints:batchRows(book,'采集进度'),saveBatches:saveReviewBatches,progress
-  });
+
   const originals=indexReviews(batchRows(book,'评论原文'));
   const records=[];
   const unresolved=[];
   const questions=new Map();
   const questionIdsByText=new Map();
-  const compactFacts=(await mapLimit(facts, 3, async f => {
-    const excerpts=await evidenceExcerpts([f.value],project.name+' · '+f.field,ask,Math.max(300,Math.floor(6500/facts.length)));
-    return excerpts.length ? {...f,value:excerpts.join('\n')} : null;
-  })).filter(Boolean);
-  const compactProducts=await mapLimit(cards, 3, async c => {
-    const extracts=await evidenceExcerpts(c.extracts,c.title,ask,4200);
-    return {...c,extracts};
-  });
+  // Each extraction reads the same input snapshot. Only the comparison needs all three.
+  const extractions = await Promise.allSettled([
+    analyzeReviews(batchRows(book,'评论原文'),project.batch,ask,{
+      checkpoints:batchRows(book,'采集进度'),saveBatches:saveReviewBatches,progress
+    }),
+    mapLimit(facts,3,async fact=>{
+      const excerpts=await evidenceExcerpts([fact.value],project.name+' · '+fact.field,ask,Math.max(300,Math.floor(6500/facts.length)));
+      return excerpts.length ? {...fact,value:excerpts.join('\n')} : null;
+    }),
+    mapLimit(cards,3,async card=>{
+      const extracts=await evidenceExcerpts(card.extracts,card.title,ask,4200);
+      return {...card,extracts};
+    })
+  ]);
+  const failure = extractions.find(result=>result.status==='rejected');
+  if (failure) throw failure.reason;
+  const [reviewRows,factRows,compactProducts] = extractions.map(result=>result.value);
+  const compactFacts=factRows.filter(Boolean);
   const batches=packBySize(compactProducts,c=>JSON.stringify(c.extracts).length,6500,4);
   if (batches.length) await progress?.(`正在并发比较竞品参数与买家反馈（共 ${batches.length} 批）`);
   const batchOutputs=await mapLimit(batches, 3, async products => {

@@ -4,7 +4,8 @@ import { initFindInPage } from './find-in-page.js';
 const COLLAPSED_KEY = 'workbench.sidebarCollapsed';
 const $ = (s) => document.querySelector(s);
 
-const projectSearch = new Map([['#history', ''], ['#images', '']]);
+// History now filters its own cards by status, market and query together.
+const projectSearch = new Map([['#images', '']]);
 
 function setSidebarCollapsed(collapsed) {
   document.body.classList.toggle('sidebar-collapsed', collapsed);

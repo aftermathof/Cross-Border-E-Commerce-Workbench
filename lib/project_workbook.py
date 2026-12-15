@@ -394,6 +394,11 @@ def persisted_state(wb):
         if signature(raw) != ws["A2"].value:
             malformed("项目版本快照校验失败。")
         state = json.loads(raw)
+        assets = state.pop("historyAssets", {})
+        if assets:
+            for record in history_renders(state):
+                if "assetKeys" in record:
+                    record["assets"] = {key: assets[key] for key in record.pop("assetKeys")}
         if ws["B1"].value in project_views.PREVIOUS_PROMPT_LAYOUTS:
             # Preserve prompt cells already published by these layouts on the next save.
             state.setdefault("publishedFeedbackRevision",state["revision"])
@@ -405,8 +410,36 @@ def persisted_state(wb):
         malformed(f"无法读取版本快照：{exc}")
 
 
+def history_renders(state):
+    for row in state["sheets"].get(HISTORY, []):
+        if row.get("reference") != IMAGE_SHEET:
+            continue
+        for side in ("before", "after"):
+            studio = row.get(side)
+            if isinstance(studio, dict):
+                for slot in studio.get("slots") or []:
+                    if isinstance(slot, dict) and isinstance(slot.get("renderRecord"), dict):
+                        yield slot["renderRecord"]
+
+
 def snapshot_values(state):
-    raw = dump(state).encode()
+    # Intern identical binary attachments across historical slots. Keep the live
+    # state intact even when history shares objects with the current revision.
+    assets = {}
+    rows = [deepcopy(row) if row.get("reference") == IMAGE_SHEET else row
+            for row in state["sheets"][HISTORY]]
+    packed = {**state, "sheets": {**state["sheets"], HISTORY: rows}}
+    for record in history_renders(packed):
+        files = record.get("assets")
+        if not isinstance(files, dict) or not files or "assetKeys" in record:
+            continue
+        if any(key in assets and assets[key] != data for key, data in files.items()):
+            continue
+        assets.update(files)
+        record["assetKeys"] = list(record.pop("assets"))
+    if assets:
+        packed["historyAssets"] = assets
+    raw = dump(packed).encode()
     blob = base64.b64encode(zlib.compress(raw)).decode()
     return [signature(raw), *[blob[n:n+CHUNK] for n in range(0,len(blob),CHUNK)]]
 
@@ -1025,7 +1058,7 @@ def run(action, req):
     path = Path(req["file"]).resolve()
     if not path.is_file():
         raise Problem("PROJECT_NOT_FOUND","找不到项目工作簿。")
-    read_only = action=="readStudioImage" or (action=="read" and req.get("readOnly") is True)
+    read_only = action in ("readStudioImage", "readStudioImages") or (action=="read" and req.get("readOnly") is True)
     with (nullcontext() if read_only else project_lock(path)):
         if not read_only:
             excel_guard(path)
@@ -1049,6 +1082,22 @@ def run(action, req):
                     cache.update(entries)
                     save_snapshot_only(path, raw, state, old_hash)
                 return {"saved":len(entries)}
+            if action == "readStudioImages":
+                requested = set(req["names"])
+                allowed = {row.image for row in studio_rows(state.get("imageStudio", {})) if row.image}
+                known = state.get("embeddedStudioFiles", {})
+                wanted = {known[name] for name in requested & allowed if name in known}
+                images = {}
+                if wanted and IMAGE_SHEET in wb:
+                    for picture in wb[IMAGE_SHEET]._images:
+                        raw_image = picture._data()
+                        key = signature(raw_image)
+                        if key in wanted:
+                            images[key] = base64.b64encode(raw_image).decode("ascii")
+                            wanted.remove(key)
+                            if not wanted:
+                                break
+                return {name:images[known[name]] for name in requested & allowed if known.get(name) in images}
             if action == "readStudioImage":
                 data = studio_bytes(wb, state, path, req["confirmedFile"])
                 if data is None:
@@ -1144,9 +1193,32 @@ def run(action, req):
             stream.close()
 
 
+def page_result(result, view):
+    if view not in ("studio", "page", "workflow") or "sheets" not in result:
+        return result
+    history = result["sheets"][HISTORY]
+    if view == "studio":
+        history[:] = [row for row in history if row.get("reference", "").startswith("本品资料:")]
+    elif view == "workflow":
+        for row in history:
+            if row.get("reference") == IMAGE_SHEET:
+                row.pop("before", None)
+                row.pop("after", None)
+    else:
+        result.pop("imageStudio", None)
+        result.pop("referenceAnalyses", None)
+        for row in history:
+            if row.get("reference", "").split(":")[0] not in (INFO, "本品资料", "阶段", "案例引用"):
+                row.pop("before", None)
+                row.pop("after", None)
+    return result
+
+
 if __name__ == "__main__":
     try:
-        print(dump(run(sys.argv[1],excel_text(json.load(sys.stdin)))))
+        request = excel_text(json.load(sys.stdin))
+        view = request.pop("responseView", None)
+        print(dump(page_result(run(sys.argv[1],request), view)))
     except Problem as exc:
         print(dump({"error":exc.data}))
         sys.exit(1)

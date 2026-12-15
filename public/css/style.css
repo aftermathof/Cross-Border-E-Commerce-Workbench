@@ -176,20 +176,6 @@ small, .badge, .tags li, .sidebar-foot, .side-panel dt, #status { font-size: 14p
 .candidate-editors [hidden] { display: none; }
 .candidate-footer button, .selling-step .panel-heading button { min-inline-size: 8em; }
 
-.title-keywords li { max-width: 100%; }
-.tags.title-keywords li { padding: 0; border: 0; }
-.title-keywords button {
-  display: block;
-  max-width: 100%;
-  min-height: 0;
-  padding: 3px 7px;
-  border: 1px solid transparent;
-  border-left-color: var(--accent);
-  background: var(--state-info-bg);
-  text-align: left;
-  overflow-wrap: anywhere;
-}
-.title-keywords button[aria-pressed="false"] { background: transparent; border-left-color: var(--line-strong); color: var(--text-secondary); }
 
 .competitor-panel {
   min-width: 0;

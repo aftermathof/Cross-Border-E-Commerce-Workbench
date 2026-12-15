@@ -24,7 +24,13 @@ for(const action of [derivePrompt,optimizePrompt]) test(action.name+' 必须把�
     steps.push(req.agent||'draft');
     if(req.agent==='prompt-reviewer'){
       assert.equal(req.images.length,2);
-      for(const term of ['初稿便装','沿绿线对齐砖缝','竖线穿过两排砖缝','公寓翻修','突出砖缝']) assert.ok(req.prompt.includes(term),term);
+      assert.match(req.prompt,/初稿便装/);
+      if(action===derivePrompt) {
+        assert.match(req.prompt,/逐格以参考图为准/);
+        assert.doesNotMatch(req.prompt,/竖线穿过两排砖缝|公寓翻修/);
+      } else {
+        for(const term of ['沿绿线对齐砖缝','竖线穿过两排砖缝','公寓翻修','突出砖缝']) assert.ok(req.prompt.includes(term),term);
+      }
       assert.ok(JSON.parse(await readFile(req.schema)).properties.issues);
       return report;
     }
@@ -37,8 +43,10 @@ for(const action of [derivePrompt,optimizePrompt]) test(action.name+' 必须把�
   assert.deepEqual(steps,['draft','prompt-reviewer','director']);
   assert.match(result.prompt,/穿施工服/);
 });
-test('缺失审核报告仍报错，未知参数意见不阻断提示词交付',async()=>{
-  await assert.rejects(derivePrompt(input,async(op,r)=>
+test('逆向审核异常仍交付初稿，按建议优化仍校验审核报告',async()=>{
+  assert.deepEqual(await derivePrompt(input,async(op,r)=>
+    r.agent==='prompt-reviewer'?{}:{prompt:'初稿便装'}),{prompt:'初稿便装'});
+  await assert.rejects(optimizePrompt(input,async(op,r)=>
     r.agent==='prompt-reviewer'?{}:{prompt:'初稿便装'}),/审核/);
   const options={...input,index:3,category:'产品展示',references:[{bytes:pixel,designEvidence:'三脚架放大窗'}]};
   const prompt='三脚架居中展开，按主体轮廓与占幅呈现，特写指向锁扣。';
@@ -46,53 +54,45 @@ test('缺失审核报告仍报错，未知参数意见不阻断提示词交付',
   const result=await derivePrompt(options,async(op,r)=>{
     if(r.agent==='prompt-reviewer'){
       audits++;
-      assert.match(r.prompt,/只审核视觉还原程度/);
+      assert.match(r.prompt,/不核验本品参数/);
       return {...report,focus:'detail',subject:'三脚架',parts:['锁扣'],mapping:'支脚放大窗',
         issues:[{area:'三脚架',problem:'展开高度未知，不能用套装图推算管径',fix:'无需具体尺寸'}]};
     }
     return {prompt};
   });
-  assert.equal(audits,2);
+  assert.equal(audits,1);
   assert.equal(result.prompt,prompt);
 });
-test('选题只接受已入选的卖点编号，并将图示建议带入证据',async()=>{
+test('选题可直接采用参考图，并将匹配的卖点建议带入证据',async()=>{
   const plan=n=>planTopic(input,async()=>({topic:'对缝',evidence:'水平竖直绿线',reason:'',conflictIndex:0,sellingPointNumber:n}));
-  await assert.rejects(plan(2),/卖点/);
+  assert.equal((await plan(2)).evidence,'水平竖直绿线');
   assert.match((await plan(1)).evidence,/竖线穿过两排砖缝/);
 });
-test('无实拍也检查成图和参考图，复拍经主创改词后复审，审核异常不能静默通过',async t=>{
-  const directory=await mkdtemp(join(tmpdir(),'wb-qa-'));
+test('无实拍按当前稿和参考图直接渲染，保留第一张预览并透传真实失败',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'wb-direct-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
-  let n=0,reviewed=0,final;
-  const runner=async (op,r)=>{
-    if(op==='render'){
-      const file=join(r.cwd,'out'+(++n)+'.png');
-      if(n===2)assert.match(r.prompt,/穿施工服扶砖/);
-      await writeFile(file,pixel);
-      return {file,directory:r.cwd};
-    }
-    if(r.agent==='director'){
-      assert.match(r.prompt,/缺少施工动作/);
-      return {prompt:'让工人穿施工服扶砖'};
-    }
-    assert.equal(r.agent,'image-reviewer');
-    assert.match(r.prompt,/沿绿线对齐砖缝/);
-    assert.equal(r.images.length,2);
-    if(++reviewed>2)throw Error('审核中断');
-    return reviewed===1?{...pass,compositionClean:false,issues:['缺少施工动作'],retryHint:'补扶砖动作'}:pass;
-  };
-  const opts={...input,directory,prompt:'原稿',onQa:r=>{final=r}};
-  await generateImage(opts,runner);
-  assert.equal(reviewed,2);
-  assert.equal(final.executionPrompt,'让工人穿施工服扶砖');
-  await assert.rejects(generateImage(opts,runner),/审核中断/);
-  assert.equal((await readdir(directory)).length,1);
+  const opts={...input,index:2,category:'产品对比',directory,prompt:'手动定稿，沿绿线对齐砖缝'};
+  const calls=[];
+  const name=await generateImage(opts,async (op,r)=>{
+    calls.push(op);
+    assert.equal(op,'render');
+    assert.ok(r.prompt.includes(opts.prompt));
+    assert.doesNotMatch(r.prompt,/审核时|核对本品资料|缺少模式依据|质检修正/);
+    assert.deepEqual(await readFile(r.images[0]),pixel);
+    const file=join(r.cwd,'out.png');
+    await writeFile(file,pixel);
+    return {file,directory:r.cwd};
+  });
+  assert.deepEqual(calls,['render']);
+  assert.deepEqual(await readFile(join(directory,name)),pixel);
+  await assert.rejects(generateImage(opts,async()=>{throw Error('渲染服务不可用')}),/渲染服务不可用/);
+  assert.deepEqual(await readdir(directory),[name]);
 });
 
 test('对比图主创修订实际接收原图，保留空间光平面要求',async()=>{
   const options={...input,index:2,category:'产品对比',references:[{bytes:pixel,designEvidence:'左大机右三底四，半透明绿色光平面'}]};
   const result=await derivePrompt(options,async(op,r)=>{
-    assert.match(r.prompt,/面内连续填色/);
+    if(r.agent!=='prompt-reviewer') assert.match(r.prompt,/面内连续填色/);
     if(r.agent==='prompt-reviewer') return report;
     if(r.agent==='director'){
       assert.deepEqual(await readFile(r.images[0]),pixel);
@@ -103,7 +103,7 @@ test('对比图主创修订实际接收原图，保留空间光平面要求',asy
   assert.match(result.prompt,/右三底四/);
 });
 
-test('主创只改字仍漏面，复审即使无问题也要拒绝',async()=>{
+test('逆向审核将漏面问题交给主创，提示词交付不设复审拦截',async()=>{
   const options={...input,index:2,category:'产品对比',references:[{bytes:pixel,designEvidence:'光平面 H+H、V+V、V+V+H、V+V+H+H'}]};
   let reviews=0;
   const run=async(op,r)=>{
@@ -114,8 +114,8 @@ test('主创只改字仍漏面，复审即使无问题也要拒绝',async()=>{
     if(r.agent==='director') assert.match(r.prompt,/第 4 格/);
     return {prompt:r.agent==='director'?'换了文字':'初稿'};
   };
-  await assert.rejects(derivePrompt(options,run),/复审仍有问题.*第 3 格/);
-  assert.equal(reviews,2);
+  assert.deepEqual(await derivePrompt(options,run),{prompt:'换了文字'});
+  assert.equal(reviews,1);
 });
 test('四种光平面按数量、几何关系和标签分别校验',async()=>{
   const {planeModes,planeErrors}=await import('../skills/image-generation/scripts/planes.js');
@@ -135,7 +135,7 @@ test('四种光平面按数量、几何关系和标签分别校验',async()=>{
   assert.deepEqual(planeErrors({planes},modes),planeErrors({planes,supported:false},modes));
 });
 
-test('几何图与待改图按顺序入模，修订记录从临时项目读回',async t=>{
+test('几何图随当前提示词直接出图，临时项目每次只保存一条渲染记录',async t=>{
   const {createProjectWithListing}=await import('./fixtures/listing-material.js');
   const {readProject}=await import('../lib/project-workbook.js');
   const {createWorkbenchApp}=await import('../lib/workbench-app.js');
@@ -145,21 +145,14 @@ test('几何图与待改图按顺序入模，修订记录从临时项目读回',
   let renders=0;
   const prompt='展示 H+H、V+V、V+V+H、V+V+H+H';
   const runner=async(op,r)=>{
-    if(op==='render'){
-      renders++;
-      const guide=await readFile(r.images.at(-1));
-      assert.equal(guide.readUInt32BE(16),1600);
-      if(renders===2) assert.deepEqual(await readFile(r.images[0]),pixel);
-      else assert.equal(r.images.length,1);
-      const file=join(r.cwd,'test-'+renders+'.png');
-      await writeFile(file,pixel);
-      return {file,directory:r.cwd};
-    }
-    if(r.agent==='scene-planner') return {objective:'组合',camera:'轴测',regions:[{area:'底部',action:'组合',check:'四格'}],shapes:[]};
-    if(r.agent==='director')return {prompt:prompt+'，修复竖面'};
-    assert.equal((await readFile(r.images.at(-1))).readUInt32BE(16),1600);
-    return {...pass,checks:[{number:1,visible:'四格',ok:true}],supported:true,planes:[[2,0],[0,2],[1,2],[2,2]].map(([h,v])=>({
-      horizontal:h,vertical:v,arms:renders===1?2:v*2,fullHorizontal:h,geometryOK:true,labelOK:true,visible:'检测截面'}))};
+    assert.equal(op,'render');
+    renders++;
+    assert.ok(r.prompt.includes(prompt));
+    assert.equal(r.images.length,1);
+    assert.equal((await readFile(r.images[0])).readUInt32BE(16),1600);
+    const file=join(r.cwd,'test-'+renders+'.png');
+    await writeFile(file,pixel);
+    return {file,directory:r.cwd};
   };
   const imageEngine={generateImage:opts=>generateImage(opts,runner)};
   const server=createWorkbenchApp({root,cases:async()=>({cases:[]}),imageEngine}).listen(0,'127.0.0.1');
@@ -175,13 +168,13 @@ test('几何图与待改图按顺序入模，修订记录从临时项目读回',
     const slot=(await readProject(book.file,{readOnly:true})).imageStudio.slots.find(s=>s.index===2);
     const {steps,assets,previewFile}=slot.renderRecord;
     assert.equal(slot.previewFile,previewFile);
-    assert.equal(steps.length,i?1:2);
-    assert.doesNotMatch(steps[0].direction,/Edit image 1/);
-    if(!i) assert.match(steps.at(-1).direction,/Edit image 1/);
-    assert.ok(steps.at(-1).review.passed);
+    assert.equal(slot.prompt,prompt);
+    assert.equal(steps.length,1);
+    assert.equal(steps[0].review,undefined);
+    assert.ok(steps[0].direction.includes(prompt));
     for(const item of steps.at(-1).attachments) assert.ok(assets[item.hash]);
   }
-  assert.equal(renders,3);
+  assert.equal(renders,2);
 });
 
 test('同一图位切换清扫与收纳场景，首次渲染分别使用新草图',async t=>{
@@ -190,9 +183,9 @@ test('同一图位切换清扫与收纳场景，首次渲染分别使用新草�
   const guides=[];
   for(const [x,prompt] of [[100,'清扫桌面'],[550,'折叠收纳']]){
     const steps=[];
-    let qa;
+    let record;
     await generateImage({directory,project:{name:'折叠刷',market:'MX'},index:7,category:'用户体验',
-      prompt,prepareScene:true,onQa:r=>qa=r},async(op,r)=>{
+      prompt,prepareScene:true,onRenderRecord:r=>record=r},async(op,r)=>{
       steps.push(r.agent||op);
       assert.ok(r.prompt.includes(prompt));
       assert.doesNotMatch(r.prompt,/激光水平仪|Edit image 1/);
@@ -208,8 +201,8 @@ test('同一图位切换清扫与收纳场景，首次渲染分别使用新草�
       }
       return {...pass,checks:[{number:1,visible:prompt,ok:true}]};
     });
-    assert.equal(qa.record.plan.objective,prompt);
-    assert.deepEqual(steps,['scene-planner','render','image-reviewer']);
+    assert.equal(record.plan.objective,prompt);
+    assert.deepEqual(steps,['scene-planner','render']);
   }
   assert.notDeepEqual(guides[0],guides[1]);
 });
@@ -236,7 +229,7 @@ test('细节展示自动重选跑题的工况对比，初稿与成图独立检�
     return {prompt:'主标题 De -5 °C a 50 °C，支架两个特写'};
   });
   assert.equal(result.prompt,'支架锁扣特写');
-  assert.equal(audits,2);
+  assert.equal(audits,1);
   const directory=await mkdtemp(join(tmpdir(),'wb-focus-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const file=join(directory,'out.png');

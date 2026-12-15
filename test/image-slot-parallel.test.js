@@ -14,8 +14,7 @@ test('前面的图位未确认也可以出后面的图，图位之间不再串�
   const book = await createProjectWithListing({projectsDir:root,name:'并行',market:'br',category:'MLB5412',price:120});
   let renders = 0;
   const imageEngine = {
-    async generateImage({directory,onQa,index}) {
-      if(index===2) onQa({passed:true,retried:true,executionPrompt:'复拍后的实际提示词'});
+    async generateImage({directory}) {
       await writeFile(join(directory,'render-'+(++renders)+'.png'),pixel);
       return 'render-'+renders+'.png';
     }
@@ -37,12 +36,12 @@ test('前面的图位未确认也可以出后面的图，图位之间不再串�
   assert.equal(view.slots[1].confirmed,false);
   await action('generate',{index:2,prompt:'第二张后出'});
   assert.ok(view.slots[1].preview);
-  assert.equal(view.slots[1].prompt,'复拍后的实际提示词');
+  assert.equal(view.slots[1].prompt,'第二张后出');
   assert.equal(renders,2);
   // 后一张先确认，前一张仍可继续调整
   await action('confirm',{index:2});
   assert.equal(view.slots[1].confirmed,true);
   const reloaded=await (await fetch(url)).json();
-  assert.equal(reloaded.slots[1].prompt,'复拍后的实际提示词');
+  assert.equal(reloaded.slots[1].prompt,'第二张后出');
   assert.equal(view.slots[0].confirmed,false);
 });
