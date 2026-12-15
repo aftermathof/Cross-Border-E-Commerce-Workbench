@@ -74,6 +74,7 @@ test('本品与竞品支持图片先入库、单图替换和重试，文案归�
     const set = (key, present, data, location={}) => run('setCaseImage',{...product,imageKey:key,present,imageData:data,caption:key,prompt:'已确认的图稿',...location});
     assert.deepEqual((await run('caseImageStatus',product)).archivedImages,[]);
     const first = await set('a',true,red);
+    assert.equal(first.sheet, null, '仅入库图片不创建空白商品工作表');
     const firstFile = await readFile(first.workbookPath);
     assert.ok((await set('a',true,red)).duplicate);
     assert.deepEqual(await readFile(first.workbookPath),firstFile);
@@ -85,7 +86,7 @@ test('本品与竞品支持图片先入库、单图替换和重试，文案归�
     await set('a',true,blue);
     await assert.rejects(set('a',true,Buffer.from('invalid image')));
     const archived = await run(kind === 'competitor'?'archiveCompetitor':'archiveOwn',{...product,stage:'title'});
-    assert.equal(archived.sheet,first.sheet);
+    assert.ok(archived.sheet, '入库文案后才创建商品工作表');
     const inspect = () => {
       const zip = readFile(first.workbookPath).then(bytes=>JSZip.loadAsync(bytes));
       return zip.then(async workbook => Promise.all(workbook.file(/^xl\/media\/image/).map(file=>file.async('nodebuffer'))));
@@ -106,9 +107,16 @@ test('本品与竞品支持图片先入库、单图替换和重试，文案归�
       'cell=next(row[1] for row in s if row[0].value=="标题")',
       edit ? 'cell.value="手改可见标题"; w.save(sys.argv[1])' : 'assert cell.value=="手改可见标题"',
       'w.close()'
-    ].join('\n'),first.workbookPath,first.sheet]);
+    ].join('\n'),first.workbookPath,archived.sheet]);
     if (kind === 'own') excelTitle(true);
-    if (kind === 'competitor') await run('removeCompetitorSection',{...product,id:first.id,stage:'title'});
+    if (kind === 'competitor') {
+      await run('removeCompetitorSection',{...product,id:first.id,stage:'title'});
+      // 标题/五点/详情全部出库后，商品工作表必须立即删除，已入库图片继续留在「图片」表
+      execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-B','-X','utf8','-c',[
+        'import sys','from openpyxl import load_workbook','w=load_workbook(sys.argv[1])',
+        'assert sys.argv[2] not in w.sheetnames and len(w["图片"]._images)==2','w.close()'
+      ].join('\n'),first.workbookPath,archived.sheet]);
+    }
     await set('a',false);
     assert.ok((await set('a',false)).duplicate);
     assert.deepEqual((await run('caseImageStatus',product)).archivedImages.map(img=>img.key),['b']);
@@ -124,12 +132,52 @@ test('本品与竞品支持图片先入库、单图替换和重试，文案归�
   }
 });
 
+test('重复出库、过期的出库请求和 Excel 删除只影响指定的图位', async t => {
+  const {run} = await sandbox(t);
+  const red = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADElEQVR4nGP8zwACAAYIAQFazwZIAAAAAElFTkSuQmCC','base64');
+  const blue = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAAEElEQVR4nGNgYPjPxMDAAAAFCwECGvPKwwAAAABJRU5ErkJggg==','base64');
+  const peer = {...base,productId:'B000000124',url:'https://www.amazon.com/dp/B000000124',title:'Second fan'};
+  const set = (product,imageKey,imageData) => run('setCaseImage',{...product,imageKey,present:true,imageData});
+  const remove = (imageKey,sha256) => run('setCaseImage',{...base,imageKey,present:false,sha256});
+  await run('archiveCompetitor',{...base,stage:'title'});
+  await run('archiveCompetitor',{...peer,stage:'title'});
+  const a = await set(base,'a',red);
+  const redSha = a.archivedImages[0].sha256;
+  await set(base,'b',red);
+  await remove('a',redSha);
+  assert.ok((await remove('a',redSha)).duplicate);
+  assert.deepEqual((await run('caseImageStatus',base)).archivedImages.map(img=>img.key),['b']);
+  await set(base,'b',blue);
+  await remove('b',redSha);
+  assert.deepEqual((await run('readCaseImage',{...base,caseId:a.id,imageKey:'b'})).data,blue.toString('base64'));
+  await set(base,'a',red);
+  await set(peer,'c',blue);
+  // Remove b and c in Excel; both products retain their titles and a keeps its original.
+  execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-B','-X','utf8','-c',[
+    'import sys','from openpyxl import load_workbook','w=load_workbook(sys.argv[1]); g=w["图片"]',
+    'g._images=[g._images[1]]; w.save(sys.argv[1]); w.close()'
+  ].join('\n'),a.workbookPath]);
+  assert.deepEqual((await run('caseImageStatus',peer)).archivedImages,[]);
+  const rows = (await run('list',base)).cases;
+  assert.deepEqual(rows.flatMap(c=>c.archivedImages.map(i=>i.key)),['a']);
+  // With identical bytes in two different products, an Excel deletion still has one owner.
+  await set(peer,'c',red);
+  execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-B','-X','utf8','-c',[
+    'import sys','from openpyxl import load_workbook','w=load_workbook(sys.argv[1]); g=w["图片"]',
+    'g._images.pop(0); w.save(sys.argv[1]); w.close()'
+  ].join('\n'),a.workbookPath]);
+  assert.deepEqual((await run('list',base)).cases.flatMap(c=>c.archivedImages.map(i=>i.key)),['c']);
+});
+
 test('旧商品页嵌图迁到品类图片表，同名图位仍可按商品独立读取和出库', async t => {
   const {run} = await sandbox(t);
   const raw = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADElEQVR4nGP8zwACAAYIAQFazwZIAAAAAElFTkSuQmCC','base64');
   const first = {...base,imageKey:'position:1',imageCategory:'产品对比',present:true,imageData:raw,caption:'参考图'};
   const second = {...first,kind:'own',platform:'mercadolibre',url:'',productId:'',projectId:'other-image-only',
-    projectRevision:1,imageCategory:'主图',caption:'确认图',prompt:'突出支架'};
+    projectRevision:1,ownVersion:{id:'v1',confirmed:true,title:'自有支架标题'},title:'自有支架标题',
+    imageCategory:'主图',caption:'确认图',prompt:'突出支架'};
+  await run('archiveCompetitor',{...base,stage:'title'});
+  await run('archiveOwn',{...second,stage:'title'});
   const a = await run('setCaseImage',first);
   const b = await run('setCaseImage',second);
   assert.notEqual(a.id,b.id);
@@ -152,10 +200,26 @@ test('旧商品页嵌图迁到品类图片表，同名图位仍可按商品独�
     'assert not any(s._images for s in products)',
     'assert all(label not in {row[0] for row in s.values} for s,label in zip(products,["参考图","确认图"+chr(10)+"突出支架"]))'
   ]);
+  // 模拟 Excel/WPS 手动保存剥离 docProps/core.xml 的 dc:identifier 后，出库参考图仍能精准从 xlsx 删除
+  execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-B','-X','utf8','-c',[
+    'import sys','from openpyxl import load_workbook','w=load_workbook(sys.argv[1])',
+    'w.properties.identifier=None; w.save(sys.argv[1]); w.close()'
+  ].join('\n'),a.workbookPath]);
   await run('setCaseImage',{...first,present:false});
-  const remaining = (await run('list',base)).cases;
+  const remaining = (await run('list',base)).cases.filter(c=>c.archivedImages?.length);
   assert.deepEqual(remaining.map(item=>item.id),[b.id]);
   assert.equal((await run('readCaseImage',{...base,caseId:b.id,imageKey:second.imageKey})).data,raw.toString('base64'));
+  execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-B','-X','utf8','-c',[
+    'import sys','from openpyxl import load_workbook','w=load_workbook(sys.argv[1])',
+    'assert len(w["图片"]._images)==1','w.close()'
+  ].join('\n'),a.workbookPath]);
+  // 模拟用户在 Excel/WPS 中直接清空「图片」表并保存，list 应自动对账同步并清除已删图片状态
+  execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-B','-X','utf8','-c',[
+    'import sys','from openpyxl import load_workbook','w=load_workbook(sys.argv[1])',
+    'g=w["图片"]; g._images.clear(); g.delete_rows(2, g.max_row); w.properties.identifier=None; w.save(sys.argv[1]); w.close()'
+  ].join('\n'),a.workbookPath]);
+  const afterManualDelete = (await run('list',base)).cases.filter(c=>c.archivedImages?.length);
+  assert.deepEqual(afterManualDelete, []);
 });
 
 test('分栏归档只写所选原文，同一商品补栏、重复提交及旧库单栏更新', async t => {
@@ -533,19 +597,23 @@ test('更新历史本品保留嵌图，旧无价本品仍可在写作时选用',
     'import sys,json','from openpyxl import load_workbook','from openpyxl.drawing.image import Image',
     snapshotReader,
     'w=load_workbook(sys.argv[1]);s=w.active;c=json.loads(snapshot_text(s));del s.defined_names["_CaseSnapshot"]',
-    'c.update(images=[{"role":"gallery","source":"original.bmp"}],price=None,priceStatus="折后价待核实");s["C1"]=json.dumps(c,ensure_ascii=False)',
-    's.add_image(Image(sys.argv[2]),"B7");w.save(sys.argv[1]);w.close()'
+    'c.update(images=[{"role":"gallery","source":name} for name in ("original.bmp","angle.bmp")],price=None,priceStatus="折后价待核实");s["C1"]=json.dumps(c,ensure_ascii=False)',
+    's.add_image(Image(sys.argv[2]),"B7");s.add_image(Image(sys.argv[2]),"B8");w.save(sys.argv[1]);w.close()'
   ].join('\n'),first.workbookPath,image]);
   assert.deepEqual((await run('select',{...base,stage:'title',price:90})).cases.map(c=>c.id),[first.id]);
   const updated=await run('archiveOwn',{...own,title:'Novo',projectRevision:8,ownVersion:{...own.ownVersion,id:'v8',title:'Novo'}});
   assert.equal(updated.sheet,first.sheet);
-  assert.deepEqual(updated.case.images,[{role:'gallery',source:'original.bmp'}]);
+  assert.deepEqual(updated.case.images,[{role:'gallery',source:'original.bmp'},{role:'gallery',source:'angle.bmp'}]);
   const zip=await JSZip.loadAsync(await readFile(updated.workbookPath));
-  assert.equal(zip.file(/^xl\/media\/image/).length,1);
+  assert.equal(zip.file(/^xl\/media\/image/).length,2);
   const library = (await run('list',base)).cases.find(c=>c.id===updated.id);
   const legacy = library.archivedImages.find(img=>img.key==='legacy-photo:1');
   const loaded = await run('readCaseImage',{...base,caseId:library.id,imageKey:legacy.key});
   assert.equal(loaded.sha256,legacy.sha256);
+  const removal = {...own,present:false,imageKey:legacy.key,sha256:legacy.sha256};
+  await run('setCaseImage',removal);
+  assert.equal((await run('setCaseImage',removal)).duplicate,true);
+  assert.deepEqual((await run('caseImageStatus',own)).archivedImages.map(img=>img.key),['legacy-photo:2']);
 });
 
 test('旧品类子目录迁到国家目录，原工作簿字节一致', async t => {

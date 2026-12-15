@@ -49,30 +49,34 @@ test('模型标注的未知品牌需回指未更改标题原文，不把所有�
   assert.deepEqual(await discoverTitleIdentifiers({listingIdentifiers:discovery},rows,()=>assert.fail()),discovery);
 });
 
-const points=Array.from({length:5},(_,i)=>({text:'Aplicação '+(i+1),zh:'使用方法'+(i+1),type:'卖点'}));
+const points=Array.from({length:5},(_,i)=>({text:'Aplicação '+(i+1)+' durante o uso diário para obter o resultado desejado de acordo com a tarefa escolhida.',zh:'使用方法'+(i+1),type:'卖点'}));
 test('五点写作校验拒绝品牌只出现在译文中，同一条的规格可保留',()=>{
   assert.throws(()=>evaluatePoints({points:points.map((p,i)=>i===2?{...p,zh:'适用于 Tiangong'}:p)},
     {identifiers:terms}),/五点描述不得使用品牌或型号/);
   assert.doesNotThrow(()=>assertNoListingIdentifiers(['16 Linhas IP54','16 线，IP54 防护'],terms));
 });
 
-test('正常确认入口拦截手填品牌和 Excel 历史双语稿，保留工作簿原稿供修改',async t=>{
+test('手填关键词仍拒绝品牌，确认与沿用已保存的双语文案只更新状态',async t=>{
   const root=await mkdtemp(join(tmpdir(),'workbench-id-check-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
   let b=await createProject({market:'br',category:'MLB5412',name:'样品',price:99,projectsDir:root,facts});
-  const title={id:'current',text:'Nível de precisão '.padEnd(196,'a'),zh:'激光水平仪 Tiangong'};
-  const copy={id:'current',text:points.map(p=>p.text).join('\n'),zh:points.map(p=>p.zh+' Tiangong').join('\n')};
+  const title={id:'current',version:'edited-title',text:'Nível de precisão '.padEnd(196,'a'),zh:'激光水平仪 Tiangong'};
+  const copy={id:'current',version:'edited-points',text:points.map(p=>p.text).join('\n'),zh:points.map(p=>p.zh+' Tiangong').join('\n')};
   b=await commitProject(b.file,{expectedRevision:b.revision,project:{flow:'points'},
-    stages:{keywords:{status:'confirmed'},title:{status:'confirmed'},selling:{status:'confirmed'},points:{status:'draft',excelEdited:true}},
+    stages:{keywords:{status:'confirmed'},title:{status:'confirmed',titleOnlyRevision:true},selling:{status:'confirmed'},points:{status:'draft'}},
     append:{关键词:[{id:'k',term:'niveis',zh:'水平仪',layer:'核心',searchIntent:'找水平仪',active:true,batch:b.project.batch}],
       标题:[title],五点:[copy]}});
-  const confirm=data=>execute({action:'confirm',root,file:b.file,data},null,{ask:()=>assert.fail('无需模型即可拦截')});
-  for (const data of [{stage:'keywords',terms:['TIANGONG']},{stage:'title'},{stage:'points'}])
-    await assert.rejects(confirm(data),/品牌或型号/);
+  const confirm=data=>execute({action:'confirm',root,file:b.file,data},null,{ask:()=>assert.fail('确认旧稿无需模型')});
+  await assert.rejects(confirm({stage:'keywords',terms:['TIANGONG']}),/品牌或型号/);
+  await confirm({stage:'keywords',terms:['niveis']});
+  await confirm({stage:'title'});
+  await confirm({stage:'points'});
   const saved=await readProject(b.file,{readOnly:true});
-  assert.equal(saved.revision,b.revision);
-  assert.equal(saved.sheets.标题.find(r=>r.id==='current').zh,title.zh);
-  assert.equal(saved.sheets.五点.find(r=>r.id==='current').zh,copy.zh);
+  for (const [stage,sheet,original] of [['title','标题',title],['points','五点',copy]]) {
+    assert.equal(saved.stages[stage].status,'confirmed');
+    const row = saved.sheets[sheet].find(r=>r.id==='current');
+    for (const key of ['text','zh','version']) assert.equal(row[key],original[key]);
+  }
 });
 
 test('Ego Lite 历史项目关键词面板隐藏品牌词，拒绝手填型号并保留规格', {skip:process.env.WORKBENCH_EGO_TEST!=='1'},async t=>{

@@ -107,11 +107,11 @@ const suggestionStyle = 'suggestions 每项写一个可照做的短句，直接�
 async function conciseSuggestions(values, ask) {
   const points = items => [...new Set(items.flatMap(item => item.split(/\r?\n/u))
     .map(line => line.trim().replace(/^(?:[-*•]\s*|\d+[、)]\s*|\d+\.\s+)/u,'').trim()).filter(Boolean))];
-  const fits = items => items.every(item => item.length <= 50 && !item.startsWith('本品'));
+  const fits = items => items.every(item => item.length <= 80 && !item.startsWith('本品'));
   const initial = points(values);
   if (fits(initial)) return initial;
   const reply = await ask([suggestionStyle,'请仅压缩下面已有建议，保留关键限制，不增加做法、参数或证据。返回 {"suggestions":["短句"]}。',
-    JSON.stringify(initial)].join('\n'));
+    JSON.stringify(initial)].join('\n'), { tier: 'fast' });
   if (Array.isArray(reply?.suggestions) && reply.suggestions.every(item => typeof item === 'string')) {
     const revised = points(reply.suggestions);
     if (revised.length && fits(revised)) return revised;
@@ -151,7 +151,7 @@ export async function reviewOwnListing({book,snapshot,ask,save,requestedStage}) 
         suggestionStyle,
         JSON.stringify(evidence)
       ].join('\n');
-      const answer = await ask(prompt);
+      const answer = await ask(prompt, { tier: 'fast' });
       const fields = ['suggestions','gaps'];
       if (!fields.every(key => Array.isArray(answer?.[key]) && answer[key].every(value => typeof value === 'string')))
         throw Error('复盘须提供可复用建议及证据缺口。');

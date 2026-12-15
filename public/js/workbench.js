@@ -71,7 +71,7 @@ function btn(parent, label, fn, primary = false) {
     try {
       await fn();
     } catch (e) {
-      status.textContent = e.message;
+      setStatus(e.message, 'error');
     }
   };
   parent.append(b);
@@ -133,7 +133,7 @@ function copyButton(parent, label, value) {
   button.dataset.copy = '';
   return button;
 }
-function characterMeter(value, limit, label) {
+function characterMeter(value, minimum, limit, label) {
   const count = [...value.normalize('NFC')].length;
   const meter = el('div');
   meter.className = 'meter';
@@ -141,7 +141,7 @@ function characterMeter(value, limit, label) {
   progress.max = limit;
   progress.value = count;
   progress.setAttribute('aria-label', label);
-  meter.append(progress, el('span', count + ' / ' + limit));
+  meter.append(progress, el('span', count + ' / ' + minimum + '–' + limit));
   return meter;
 }
 function renderDescriptionPoints(panel, row, locale) {
@@ -166,7 +166,7 @@ function renderDescriptionPoints(panel, row, locale) {
       const controls = el('div');
       controls.className = 'point-copy-row';
       const number = list.children.length + 1;
-      controls.append(characterMeter(original, row.points?.[i]?.limit ?? 120, '第 ' + number + ' 条外语字符数'));
+      controls.append(characterMeter(original.replace(/\s+/gu, ' ').trim(), 80, 120, '第 ' + number + ' 条外语字符数'));
       copyButton(controls, '复制', original).setAttribute('aria-label', '复制第 ' + number + ' 条五点描述');
       item.append(controls);
     }
@@ -288,7 +288,7 @@ function openNew() {
       else if (location.hash === '#history') await historyPage();
     } catch (err) {
       start.disabled = false;
-      if (screen === here) status.textContent = err.message;
+      if (screen === here) setStatus(err.message, 'error');
       else notify(err.message);
     }
   };
@@ -320,8 +320,16 @@ function setHeader(title, subtitle, index, nav) {
 }
 function notify(message) {
   const notice = el('p', message);
+  notice.setAttribute('role', 'alert');
   $('#notifications').append(notice);
   return notice;
+}
+
+// 同一位置通知也要能区分「进行中 / 成功 / 失败」，否则报错和进度长得一样
+function setStatus(text, tone) {
+  status.textContent = text;
+  if (tone) status.dataset.tone = tone;
+  else delete status.dataset.tone;
 }
 
 // Keep following accepted deletions across navigation and reloads.
@@ -416,8 +424,15 @@ async function historyPage() {
   gallery.className = 'gallery';
   content.append(gallery);
   function showEmpty(currentGallery) {
-    if (!currentGallery.childElementCount && !content.querySelector('[data-empty]'))
-      box(content, '暂无历史项目').dataset.empty = '';
+    if (!currentGallery.childElementCount && !content.querySelector('[data-empty]')) {
+      // 空状态要给出下一步动作，不只是报告“没有”
+      const empty = box(content, '暂无历史项目');
+      empty.dataset.empty = '';
+      const go = el('a', '新建项目');
+      go.className = 'button primary';
+      go.href = '#new';
+      empty.append(go);
+    }
   }
   for (const p of items) {
     if (p.action === 'trash') observeDeletion(p.id, () => ({job:p.job}));
@@ -676,7 +691,7 @@ async function runTask(submit, operation, data = {}, callback, resumed = false) 
     }
   } catch (err) {
     const message=archiveDisplayMessage(err.message,true);
-    if (screen === here) status.textContent = message;
+    if (screen === here) setStatus(message, 'error');
     else notify(message);
   } finally {
     here.running = false;
@@ -1253,7 +1268,7 @@ function renderProject() {
       } else {
         text(s, row.text);
         if (stage === 'title' && row.text)
-          s.append(characterMeter(row.text.replace(/\s+/gu, ' ').trim(), 200, '外语标题字符数'));
+          s.append(characterMeter(row.text.replace(/\s+/gu, ' ').trim(), 170, 200, '外语标题字符数'));
         text(s, row.zh);
       }
       copyButton(s.querySelector('.panel-heading'), '复制' + label, row.text);
@@ -1304,7 +1319,7 @@ for (const key of Object.keys(sessionStorage).filter(key => key.startsWith(delet
 function navigate() {
   const navigation = route();
   const here = screen;
-  navigation.catch(e => { if (here === screen) status.textContent = e.message; });
+  navigation.catch(e => { if (here === screen) setStatus(e.message, 'error'); });
 }
 window.addEventListener('hashchange', navigate);
 navigate();

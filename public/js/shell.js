@@ -1,4 +1,6 @@
 /* Integrated frameless topbar, unified collapsible sidebar, and in-history search */
+import { initFindInPage } from './find-in-page.js';
+
 const COLLAPSED_KEY = 'workbench.sidebarCollapsed';
 const $ = (s) => document.querySelector(s);
 
@@ -192,6 +194,7 @@ function setupDesktopWindowControls() {
 }
 
 function initShell() {
+  initFindInPage();
   setSidebarCollapsed(localStorage.getItem(COLLAPSED_KEY) === '1');
   setupSidebarResize();
 

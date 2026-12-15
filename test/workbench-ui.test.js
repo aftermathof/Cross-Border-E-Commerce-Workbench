@@ -211,13 +211,13 @@ test(
     const sampleName = 'Secador de cabelo profissional rosa-claro, 1.800 W, 127 V, com 4 velocidades, 3 níveis de temperatura, botão independente de ar frio, filtro removível e 1 bocal incluso para secar o cabelo em casa';
     const selectedUse = material => (material.references || []).filter(ref => ref.caseId === sampleId).map(ref => ref.id);
     const features = [
-      ['冷风键', '切换为冷风整理头发', 'Mude para o ar frio para finalizar o penteado.'],
-      ['风速可调', '按需要选择风量', 'Escolha a velocidade do ar durante a secagem.'],
-      ['挂环', '用完可悬挂收纳', 'Use a alça para pendurar o secador de cabelo após o uso.'],
-      ['集风嘴', '将风导向当前发束', 'Direcione o ar para a mecha com o bico concentrador.'],
-      ['可拆后网', '便于清理进风口', 'Retire a grade traseira para limpar a entrada de ar.'],
-      ['轻量机身', '长时间手持更轻松', 'Corpo leve para segurar com conforto ao secar os fios.'],
-      ['加长电源线', '插座较远也能灵活使用', 'Cabo longo para movimentar o secador com liberdade.']
+      ['冷风键', '切换为冷风整理头发', 'Mude para o ar frio para finalizar o penteado. O botão permite mudar o fluxo sem desligar o aparelho.'],
+      ['风速可调', '按需要选择风量', 'Escolha a velocidade do ar durante a secagem. Regule o fluxo conforme a área que está secando.'],
+      ['挂环', '用完可悬挂收纳', 'Use a alça para pendurar o secador de cabelo após o uso. Assim você deixa a bancada livre.'],
+      ['集风嘴', '将风导向当前发束', 'Direcione o ar para a mecha com o bico concentrador. Assim você trabalha uma seção por vez.'],
+      ['可拆后网', '便于清理进风口', 'Retire a grade traseira para limpar a entrada de ar. O acesso facilita retirar a poeira acumulada.'],
+      ['轻量机身', '长时间手持更轻松', 'Corpo leve para segurar com conforto ao secar os fios. Movimente o secador ao longo de cada mecha.'],
+      ['加长电源线', '插座较远也能灵活使用', 'Cabo longo para movimentar o secador com liberdade. Alcance o espelho mesmo com a tomada distante.']
     ];
     const materialFrom = prompt => JSON.parse(prompt.split('\n').findLast(line => line.startsWith('{') && line.includes('"product":')));
     let titleCalls = 0;
@@ -267,7 +267,7 @@ test(
           const input = JSON.parse(prompt.split('\n').findLast(line => line.startsWith('{"market"')));
           return {terms:input.terms.map(term => exampleTerm(term))};
         }
-        if (prompt.includes('标题 195–200')) {
+        if (prompt.includes('标题 170–200')) {
           if (titleCalls === 0) await firstTitle.promise;
           const material = materialFrom(prompt);
           assert.ok(material.keywords.some(row => row.term === 'secador de cabelo'));
@@ -674,7 +674,7 @@ test(
     const original = first.locator('.result-text');
     const originalText = await original.textContent();
     assert.equal(await original.getAttribute('lang'), 'pt-BR');
-    assert.equal(await first.locator('.meter').innerText(), [...originalText.normalize('NFC')].length + ' / 120');
+    assert.equal(await first.locator('.meter').innerText(), [...originalText.normalize('NFC')].length + ' / 80–120');
     const copyPoint = first.getByRole('button', {name:'复制第 1 条五点描述'});
     assert.equal(await copyPoint.textContent(), '复制');
     const statusBeforeCopy = await page.locator('#status').textContent();

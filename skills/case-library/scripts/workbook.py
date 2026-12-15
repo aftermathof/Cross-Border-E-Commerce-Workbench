@@ -19,7 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "lib"))
 from project_workbook import Problem, category, retry_sharing
 from workbook_style import style_sheet
 from workbook_images import validate_image
-from case_pictures import PICTURES, gallery_images, detach_pictures, is_gallery, legacy_pictures, remember, write_gallery
+from case_pictures import (
+    PICTURES, gallery_images, gallery_image_cases, set_gallery_image_cases,
+    detach_pictures, is_gallery, legacy_pictures, missing_gallery_entries, remember, write_gallery
+)
 from case_records import RECORD, STORE, delete_columns, hidden_columns, is_store, record_text, save_records, set_record
 from project_views import listing_key
 from case_tables import METHODS, STAGES, method_record_column, methods_in, methods_need_migration, migrate_methods, upsert_method, write_methods
@@ -97,13 +100,34 @@ def clean_name(name):
     return clean
 
 
-def workbook_identifier(path):
+def workbook_identifier(path, allow_snapshot_fallback=True):
     try:
         with ZipFile(path) as archive:
             core = ElementTree.fromstring(archive.read("docProps/core.xml"))
     except (BadZipFile, KeyError, ElementTree.ParseError):
         return None
-    return core.findtext("{http://purl.org/dc/elements/1.1/}identifier")
+    ident = core.findtext("{http://purl.org/dc/elements/1.1/}identifier")
+    if ident or not allow_snapshot_fallback:
+        return ident
+    # Excel / WPS removes dc:identifier on manual save. Recover from embedded snapshots.
+    try:
+        book = load_workbook(path, read_only=True)
+    except Exception:
+        return None
+    try:
+        for sheet in product_sheets(book):
+            try:
+                case = data_in_sheet(sheet)
+            except Exception:
+                continue
+            if case.get("market") and case.get("categoryId"):
+                return f"Workbench/{case['market']}/{case['categoryId']}"
+        for case in gallery_image_cases(book):
+            if case.get("market") and case.get("categoryId"):
+                return f"Workbench/{case['market']}/{case['categoryId']}"
+    finally:
+        book.close()
+    return None
 
 
 def market_workbooks(directory):
@@ -158,12 +182,17 @@ def remove_empty_legacy_directory(directory):
 def workbook_path(p, market, category_id, create=False):
     directory = Path(p["casesDir"]) / MARKETS[market]
     identifier = f"Workbench/{market}/{category_id}"
-    discovered = {path: workbook_identifier(path) for path in market_workbooks(directory)}
+    discovered_core = {path: workbook_identifier(path, allow_snapshot_fallback=False) for path in market_workbooks(directory)}
+    legacy = [path for path, value in discovered_core.items() if path.parent == directory and
+              value is None and path.name.startswith(category_id + "_")]
+    legacy_set = set(legacy)
+    discovered = {
+        path: (value if value or path in legacy_set else workbook_identifier(path, allow_snapshot_fallback=True))
+        for path, value in discovered_core.items()
+    }
     matches = [path for path, value in discovered.items() if value == identifier]
     ensure(len(matches) <= 1, "同一末级类目有多个工作簿，请核对案例库目录")
     existing = matches[0] if matches else None
-    legacy = [path for path, value in discovered.items() if path.parent == directory and
-              value is None and path.name.startswith(category_id + "_")]
     ensure(len(legacy) <= 1, "同一末级类目有多个旧版工作簿，请核对案例库目录")
     old_rules = directory / LEGACY_RULES / (category_id + ".xlsx")
     # Standalone rules in older libraries contain no product or method data.
@@ -268,7 +297,8 @@ def migrate_layout(path):
         if removed:
             del book[LEGACY_RULES]
         changed = migrate_columns(book)
-        moved = sync_pictures(book)
+        reconciled = reconcile_gallery_deletions(book)
+        moved = sync_pictures(book) or reconciled
         if removed or changed or moved or any(is_store(s) for s in book):
             check_writable(path)
             if METHODS not in book.sheetnames:
@@ -309,6 +339,8 @@ def case_groups(book):
     for sheet in product_sheets(book):
         case = data_in_sheet(sheet)
         groups.setdefault(product_key(case), []).append((sheet, case))
+    for case in gallery_image_cases(book):
+        groups.setdefault(product_key(case), []).append((None, case))
     return list(groups.values())
 
 
@@ -369,15 +401,99 @@ def put(cell, value):
         cell.data_type = "s"  # Preserve leading '=' in quoted page text as ordinary text.
 
 
+def image_only_record(case):
+    cleaned = {k: v for k, v in case.items() if k not in (*STAGES, "sectionSources")}
+    cleaned["archivedStages"] = []
+    cleaned["gaps"] = {}
+    cleaned["points"] = []
+    return cleaned
+
+
+def reconcile_gallery_deletions(book):
+    """Detect manual picture deletions made in Excel/WPS on the 图片 sheet and sync snapshots."""
+    if PICTURES not in book or not is_gallery(book[PICTURES]):
+        return False
+    if any(sheet._images for sheet in product_sheets(book)):
+        return False
+    gallery = book[PICTURES]
+    missing = missing_gallery_entries(book, gallery)
+    changed = bool(missing)
+
+    def prune_case(case):
+        pruned = False
+        stored = case.get("archivedImages", [])
+        kept = [item for item in stored if (case["id"], "archived", item["key"]) not in missing]
+        if len(kept) != len(stored):
+            case["archivedImages"] = kept
+            pruned = True
+        legacy = legacy_pictures(case)
+        digests = case.get("legacyPictureDigests", [])
+        if legacy and len(legacy) == len(digests):
+            pairs = [({**img, "legacyPosition": img.get("legacyPosition", n)}, sha)
+                     for n, (img, sha) in enumerate(zip(legacy, digests), 1)
+                     if (case["id"], "legacy", img.get("legacyPosition", n)) not in missing]
+            if len(pairs) != len(legacy):
+                kept_imgs = [img for img, _ in pairs]
+                kept_shas = [sha for _, sha in pairs]
+                if case.get("kind") == "own" and "legacyPictures" not in case:
+                    case["images"] = kept_imgs
+                else:
+                    case["legacyPictures"] = kept_imgs
+                case["legacyPictureDigests"] = kept_shas
+                pruned = True
+        return pruned
+
+    image_only = list(gallery_image_cases(book))
+    next_image_only = []
+    seen_keys = set()
+    for case in image_only:
+        prune_case(case)
+        if case.get("archivedImages") or legacy_pictures(case):
+            next_image_only.append(case)
+            seen_keys.add(product_key(case))
+        else:
+            changed = True
+
+    for sheet in list(product_sheets(book)):
+        case = data_in_sheet(sheet)
+        pruned = prune_case(case)
+        if not stored_sections(case):
+            if case.get("archivedImages") or legacy_pictures(case):
+                key = product_key(case)
+                if key not in seen_keys:
+                    next_image_only.append(image_only_record(case))
+                    seen_keys.add(key)
+            book.remove(sheet)
+            changed = True
+        elif pruned:
+            set_record(sheet, case)
+
+    set_gallery_image_cases(book, next_image_only)
+    return changed
+
+
 def sync_pictures(book):
     moved = False
     cases = []
-    for sheet in product_sheets(book):
+    image_only = list(gallery_image_cases(book))
+    image_only_keys = {product_key(c) for c in image_only}
+    for sheet in list(product_sheets(book)):
         case = data_in_sheet(sheet)
         if detach_pictures(sheet, case):
             moved = True
+        # Rule: any product sheet with none of title / bullets / description must be deleted.
+        if not stored_sections(case):
+            if case.get("archivedImages") or legacy_pictures(case):
+                key = product_key(case)
+                if key not in image_only_keys:
+                    image_only.append(image_only_record(case))
+                    image_only_keys.add(key)
+            book.remove(sheet)
+            moved = True
+            continue
         cases.append(case)
-    return write_gallery(book, cases) or moved
+    set_gallery_image_cases(book, image_only)
+    return write_gallery(book, cases, image_only) or moved
 
 
 def render(book, case, sheet_name=None, index=None):
@@ -488,7 +604,7 @@ def append_case(p, case):
     book = load_workbook(path) if path.exists() else new_book()
     try:
         migrate_columns(book)
-        moved = bool(book.worksheets) and sync_pictures(book)
+        moved = bool(book.worksheets) and (reconcile_gallery_deletions(book) or sync_pictures(book))
         own = case["kind"] == "own"
         stage = p.get("stage")
         matches = matching_entries(book, case)
@@ -556,8 +672,12 @@ def append_case(p, case):
             else:
                 sheet = replace_product(book, sheet, case)
                 for extra, _ in matches:
-                    if extra in book.worksheets:
+                    if extra is not None and extra in book.worksheets:
                         book.remove(extra)
+            matched_keys = {product_key(case), *(product_key(saved) for _, saved in matches)}
+            remaining_image_only = [c for c in gallery_image_cases(book) if product_key(c) not in matched_keys]
+            if len(remaining_image_only) != len(gallery_image_cases(book)):
+                set_gallery_image_cases(book, remaining_image_only)
             save_category(book, path, case["market"], case["categoryId"])
         elif moved:
             save_category(book, path, case["market"], case["categoryId"])
@@ -587,21 +707,41 @@ def case_image_action(action, p):
     write = action == "setCaseImage"
     present = p.get("present", False)
     path = workbook_path({**p, **product}, market, category, create=write and present)
-    book = load_workbook(path, read_only=not write) if path and path.exists() else new_book()
+    book = load_workbook(path) if path and path.exists() else new_book()
     try:
-        moved = False
+        moved = bool(book.worksheets) and reconcile_gallery_deletions(book)
         if write:
             migrate_columns(book)
-            moved = bool(book.worksheets) and sync_pictures(book)
+            moved = (bool(book.worksheets) and sync_pictures(book)) or moved
         matches = matching_entries(book, product)
         sheet, case = latest_case(matches) if matches else (None, product)
-        stored = case.get("archivedImages", [])
+        stored = list(case.get("archivedImages", []))
         result = {"id":case["id"], "workbookPath":str(path) if path else None,
                   "sheet":sheet.title if sheet else None, "archivedImages":stored}
         if not write:
-            return result
+            return {**result, "archivedImages":gallery_images(case)}
         key = p["imageKey"]
         index = next((i for i, item in enumerate(stored) if item["key"] == key), None)
+        stale = not present and index is not None and p.get("sha256") and stored[index]["sha256"] != p["sha256"]
+        legacy_removed = False
+        if not present and index is None:
+            legacy_match = re.fullmatch(r"legacy-photo:(\d+)", key)
+            if legacy_match:
+                position = int(legacy_match.group(1))
+                legacy_list = [{**img, "legacyPosition": img.get("legacyPosition", n)}
+                               for n, img in enumerate(legacy_pictures(case), 1)]
+                legacy_digests = list(case.get("legacyPictureDigests", []))
+                legacy_idx = next((i for i,img in enumerate(legacy_list) if img["legacyPosition"] == position), None)
+                if legacy_idx is not None and (not p.get("sha256") or legacy_digests[legacy_idx] == p["sha256"]):
+                    legacy_list.pop(legacy_idx)
+                    if 0 <= legacy_idx < len(legacy_digests):
+                        legacy_digests.pop(legacy_idx)
+                    if case.get("kind") == "own" and "legacyPictures" not in case:
+                        case["images"] = legacy_list
+                    else:
+                        case["legacyPictures"] = legacy_list
+                    case["legacyPictureDigests"] = legacy_digests
+                    legacy_removed = True
         result.update(imageKey=key, present=present)
         if present:
             raw = base64.b64decode(p["imageData"], validate=True)
@@ -615,37 +755,47 @@ def case_image_action(action, p):
                     image[field] = stored[index][field]
             duplicate = index is not None and image == stored[index]
         else:
-            duplicate = index is None
+            duplicate = stale or (index is None and not legacy_removed)
         if duplicate:
             if moved:
                 save_category(book, path, market, category)
-            return {**result, "duplicate":True}
+            return {**result, "present":bool(stale) or present, "duplicate":True}
         check_writable(path)
         if present:
             remember(book, raw)
-        if not present:
+        if not present and index is not None:
             del stored[index]
-        elif index is None:
+        elif present and index is None:
             stored.append(image)
-        else:
+        elif present:
             stored[index] = image
         case["archivedImages"] = stored
         aliases = (case_ids(case) | case_ids(product)) - {case["id"]}
         if aliases:
             case["aliases"] = sorted(aliases)
-        if sheet is None:
-            case["archivedAt"] = datetime.now(timezone.utc).isoformat()
-            sheet = render(book, case, index=book.sheetnames.index(METHODS) if METHODS in book else None)
-            result["sheet"] = sheet.title
-        elif stored or stored_sections(case) or legacy_pictures(case):
-            set_record(sheet, case)
+        has_sections = bool(stored_sections(case))
+        has_images = bool(stored or legacy_pictures(case))
+        image_only = [c for c in gallery_image_cases(book) if product_key(c) != product_key(case)]
+        if sheet is not None:
+            if has_sections:
+                set_record(sheet, case)
+                result["sheet"] = sheet.title
+            else:
+                book.remove(sheet)
+                result["sheet"] = None
+                if has_images:
+                    image_only.append(image_only_record(case))
         else:
-            book.remove(sheet)
+            if has_images:
+                if not case.get("archivedAt"):
+                    case["archivedAt"] = datetime.now(timezone.utc).isoformat()
+                image_only.append(image_only_record(case))
             result["sheet"] = None
+        set_gallery_image_cases(book, image_only)
         result["archivedImages"] = stored
-        if product_sheets(book) or methods_in(book):
+        if product_sheets(book) or gallery_image_cases(book) or methods_in(book):
             save_category(book, path, market, category)
-            result["sheet"] = sheet.title if sheet in book.worksheets else None
+            result["sheet"] = sheet.title if sheet is not None and sheet in book.worksheets else None
         else:
             book.close()
             path.unlink()
@@ -675,9 +825,21 @@ def category_action(action, p):
         if path:
             migrate_layout(path)
         return {"workbookPath": str(path) if path else None}
-    readonly = action in ("list", "select", "methodList", "archiveStatus")
+    readonly = action in ("methodList", "archiveStatus")
     book = load_workbook(path, read_only=readonly) if path else new_book()
     try:
+        if path and not readonly:
+            reconciled = reconcile_gallery_deletions(book)
+            if action in ("list", "select") and reconciled and not path.with_name("~$" + path.name).exists():
+                try:
+                    if product_sheets(book) or gallery_image_cases(book) or methods_in(book):
+                        save_category(book, path, market, category)
+                    else:
+                        book.close()
+                        path.unlink()
+                        return {"cases": [], "methods": []}
+                except PermissionError:
+                    pass
         if action == "readCaseImage":
             for entries in case_groups(book):
                 latest = latest_snapshot(entries)
@@ -697,7 +859,8 @@ def category_action(action, p):
             for entries in case_groups(book):
                 latest = latest_snapshot(entries)
                 if p["id"] in case_ids(latest) or p["id"] == product_key(latest):
-                    return {"existing": {"id": latest["id"], "duplicate": True, "sheet": latest_case(entries)[0].title,
+                    sheet = latest_case(entries)[0]
+                    return {"existing": {"id": latest["id"], "duplicate": True, "sheet": sheet.title if sheet is not None else PICTURES,
                                          "workbookPath": str(path), **({"versionId": latest["versionId"]} if latest.get("versionId") else {})}}
             return {"existing": None}
         methods = methods_in(book)
@@ -741,7 +904,7 @@ def category_action(action, p):
             if not group:
                 return {"id": p["id"], "removed": False, **({"archivedStages":[], "stage":stage} if stage else {})}
             sheet, latest = latest_case(group)
-            title = sheet.title
+            title = sheet.title if sheet is not None else PICTURES
             aliases = set().union(*(case_ids(c) for _, c in group), {product_key(latest)})
             result = {"id":latest["id"] if stage else p["id"], "removed":True, "workbookPath":str(path), "sheet":title,
                       "aliases":sorted(aliases)}
@@ -759,24 +922,45 @@ def category_action(action, p):
                 latest.get("gaps", {}).pop(stage, None)
                 latest["points"] = [{**point,"stages":[key for key in point["stages"] if key != stage]}
                                     for point in latest.get("points", []) if any(key != stage for key in point["stages"])]
-                if latest["archivedStages"] or latest.get("archivedImages") or legacy_pictures(latest):
+                if latest["archivedStages"]:
                     latest["aliases"] = sorted(aliases - {latest["id"]})
-                    detach_pictures(sheet, latest)
-                    replace_product(book, sheet, latest)
+                    if sheet is not None:
+                        detach_pictures(sheet, latest)
+                        replace_product(book, sheet, latest)
                     for extra, record in group:
-                        if extra in book.worksheets and record["kind"] != "own":
+                        if extra is not None and extra in book.worksheets and record["kind"] != "own":
                             book.remove(extra)
                     save_category(book, path, market, category)
                     return result
-            check_writable(path)
-            for sheet, existing in group:
-                if not stage or existing["kind"] != "own":
-                    book.remove(sheet)
-            if stage:
-                retained = [(s,c) for s,c in group if s in book.worksheets]
+                # All three sections (title, bullets, description) are now gone -> delete product sheet.
+                # Keep any archived images in the gallery sheet's imageOnlyCases.
+                check_writable(path)
+                if sheet is not None:
+                    detach_pictures(sheet, latest)
+                for s, existing in group:
+                    if s is not None and s in book.worksheets and existing["kind"] != "own":
+                        book.remove(s)
+                if latest.get("archivedImages") or legacy_pictures(latest):
+                    latest["aliases"] = sorted(aliases - {latest["id"]})
+                    image_only = [c for c in gallery_image_cases(book) if product_key(c) != product_key(latest)]
+                    image_only.append(image_only_record(latest))
+                    set_gallery_image_cases(book, image_only)
+                retained = [(s,c) for s,c in group if s is not None and s in book.worksheets]
                 if retained:
                     result["archivedStages"] = stored_sections(latest_snapshot(retained))
-            if product_sheets(book) or methods:
+                if product_sheets(book) or gallery_image_cases(book) or methods:
+                    save_category(book, path, market, category)
+                else:
+                    book.close()
+                    path.unlink()
+                return result
+            check_writable(path)
+            for s, existing in group:
+                if s is not None and s in book.worksheets:
+                    book.remove(s)
+            removed_keys = {product_key(c) for _, c in group}
+            set_gallery_image_cases(book, [c for c in gallery_image_cases(book) if product_key(c) not in removed_keys])
+            if product_sheets(book) or gallery_image_cases(book) or methods:
                 save_category(book, path, market, category)
             else:
                 book.close()

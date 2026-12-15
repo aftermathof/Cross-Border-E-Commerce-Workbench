@@ -11,7 +11,7 @@ import { supplierQuestionText } from '../../../public/js/supplement-questions.js
 import { uniqueGalleryImages } from '../../../public/js/gallery-images.js';
 import { indexReviews, themeReviews, reviewCitations, citedThemes } from './review-evidence.js';
 import { usableReviewThemes } from '../../review-analysis/scripts/passages.js';
-import { evidenceExcerpts, packBySize, scooterWheelDimension } from './evidence-packets.js';
+import { evidenceExcerpts, mapLimit, packBySize, scooterWheelDimension } from './evidence-packets.js';
 import { asksForTestConditions } from './supplier-shortlist.js';
 
 const clean = value => String(value ?? '').replace(/\s+/gu, ' ').trim();
@@ -258,25 +258,22 @@ export async function analyzeBook(book,{ask=askWorkbench,saveReviewBatches,progr
   const unresolved=[];
   const questions=new Map();
   const questionIdsByText=new Map();
-  const compactFacts=[];
-  for (const f of facts) {
+  const compactFacts=(await mapLimit(facts, 3, async f => {
     const excerpts=await evidenceExcerpts([f.value],project.name+' · '+f.field,ask,Math.max(300,Math.floor(6500/facts.length)));
-    if(excerpts.length) compactFacts.push({...f,value:excerpts.join('\n')});
-  }
-  const compactProducts=[];
-  for (const c of cards) {
+    return excerpts.length ? {...f,value:excerpts.join('\n')} : null;
+  })).filter(Boolean);
+  const compactProducts=await mapLimit(cards, 3, async c => {
     const extracts=await evidenceExcerpts(c.extracts,c.title,ask,4200);
-    compactProducts.push({...c,extracts});
-  }
+    return {...c,extracts};
+  });
   const batches=packBySize(compactProducts,c=>JSON.stringify(c.extracts).length,6500,4);
-  const knownNeeds=new Map();
-  for (const [index,products] of batches.entries()) {
-    await progress?.('正在比较竞品参数与买家反馈，第 '+(index+1)+' 批，共 '+batches.length+' 批');
+  if (batches.length) await progress?.(`正在并发比较竞品参数与买家反馈（共 ${batches.length} 批）`);
+  const batchOutputs=await mapLimit(batches, 3, async products => {
     const byKey=new Map(products.map(c=>[c.key,c]));
     const themeMap=new Map(reviewRows.filter(t=>products.some(c=>c.identity===t.商品身份)).map((t,i)=>['V'+(i+1),t]));
     const prompt=[instructions,'归纳竞品差异。按模板输出 JSON，缺项留空。',template,
       '输入证据：'+JSON.stringify({name:project.name,category:project.categoryName,facts:compactFacts,userSpecifications:userValues,
-        knownNeeds:[...knownNeeds.values()],
+        knownNeeds:[],
         socialSceneLeads:project.socialSceneResearch?.batch===project.batch ? project.socialSceneResearch.scenes : [],
         products:products.map(({key,title,extracts})=>({key,title,extracts})),
         reviews:[...themeMap].map(([key,t])=>({key,productKey:products.find(c=>c.identity===t.商品身份).key,
@@ -289,8 +286,8 @@ export async function analyzeBook(book,{ask=askWorkbench,saveReviewBatches,progr
       audit=await ask('请修正本批比较结果。'+error.message+'\n'+prompt);
       needs=readNeeds(audit,batchContext);
     }
-    for(const {scene,need} of needs.values()) knownNeeds.set(JSON.stringify([scene,need]),{scene,need});
     const compared=new Map();
+    const batchRecords=[];
     for (const line of audit.analysis) {
       const card=byKey.get(line.productKey),dimension=clean(line.dimension);
       const context=needs.get(line.sceneKey);
@@ -326,8 +323,12 @@ export async function analyzeBook(book,{ask=askWorkbench,saveReviewBatches,progr
         evidence:evidenceText({peerQuote:quote,链接:card.source},own,citations),question:''};
       const index=[line.productKey,normalize(dimension),line.sceneKey || ''].join('/');
       assert(!compared.has(index),'同一场景的商品和比较维度重复。');
-      compared.set(index,row);records.push(row);
+      compared.set(index,row);batchRecords.push(row);
     }
+    return {audit,needs,byKey,compared,batchRecords};
+  });
+  for (const {audit,needs,byKey,compared,batchRecords} of batchOutputs) {
+    records.push(...batchRecords);
     for (const item of audit.missing) {
       const context=needs.get(item.sceneKey);
       if (!clean(item.supplierQuestion)) continue;
@@ -384,22 +385,24 @@ export async function reviseAnswered(book,answers,ask) {
     updates.push({...row,ownValue:'未提供',ownFactId:'',ownFactIds:[],question:replies(row).map(q=>q.question).join('\n'),
       scene:row.sceneEvidence?.length ? row.scene : '',impact:'待补本品资料后核对',finding:'本品该项尚待确认',boundary:'缺少本品依据',evidence:originalEvidence(row)});
   }
-  for(const group of chunks(affected.filter(r=>replies(r).some(q=>q.answer)),8)) {
+  const revisionGroups=chunks(affected.filter(r=>replies(r).some(q=>q.answer)),8);
+  const revisedRows=await mapLimit(revisionGroups, 4, async group => {
     const response=await ask('根据用户刚确认的本品资料更新相关维度。输出 JSON {updates:[{id,ownValue,impact,finding,scene,boundary}]}。逐行保留输入 id，仅处理该行的场景和参数。'+
       'ownValue 只填这个参数的答案，省去无关的其他功能。impact、finding、boundary 各用一句简短中文，写实际用法、双方差别和仍未知的条件。引用和样本数由程序保存，不在结论里重复原话或长篇解释价差。未答的问题保留缺口。'+JSON.stringify(group.map(r=>({id:r.id,
         dimension:r.dimension,competitor:r.competitor,competitorValue:r.competitorValue,peerQuote:r.peerQuote,
-        priceBand:r.priceBand,vocEvidence:r.vocEvidence,scene:r.scene,need:r.need,finding:r.finding,boundary:r.boundary,replies:replies(r)}))));
+        priceBand:r.priceBand,vocEvidence:r.vocEvidence,scene:r.scene,need:r.need,finding:r.finding,boundary:r.boundary,replies:replies(r)}))),{tier:'fast'});
     assert(Array.isArray(response?.updates) && response.updates.length===group.length,'补充资料后的对比更新不完整。');
-    for(const row of group) {
+    return group.map(row => {
       const v=response.updates.find(u=>u.id===row.id);
       assert(v && clean(v.ownValue) && clean(v.finding) && clean(v.impact),'补充后的比较行缺少结论。');
       const supplied=replies(row).filter(q=>q.answer);
-      updates.push({...row,ownValue:v.ownValue,impact:v.impact,finding:v.finding,scene:row.sceneEvidence?.length ? row.scene : clean(v.scene) || row.scene,
+      return {...row,ownValue:v.ownValue,impact:v.impact,finding:v.finding,scene:row.sceneEvidence?.length ? row.scene : clean(v.scene) || row.scene,
         boundary:clean(v.boundary),ownFactId:supplied[0].id,ownFactIds:supplied.map(q=>q.id),
         question:replies(row).filter(q=>!q.answer).map(q=>q.question).join('\n'),
-        evidence:[originalEvidence(row),'用户确认：'+supplied.map(q=>q.question+' '+q.answer).join(' / ')].filter(Boolean).join(' · ')});
-    }
-  }
+        evidence:[originalEvidence(row),'用户确认：'+supplied.map(q=>q.question+' '+q.answer).join(' / ')].filter(Boolean).join(' · ')};
+    });
+  });
+  updates.push(...revisedRows.flat());
   for (const row of stored.filter(r=>isPriceDimension(r.dimension))) updates.push({...row,superseded:true});
   return cleanComparisonLabels(book,{analysis:updates}).analysis;
 }

@@ -50,7 +50,7 @@ export async function keywordSynonymGroups(project, rows, ask=askWorkbench, newT
       key:index+1,term:r.term,zh:r.zh,layer:r.layer,intent:r.searchIntent,origin:r.origin,fit:r.fit
     }))})
   ].join('\n');
-  const reply=await ask(prompt);
+  const reply=await ask(prompt, { tier: 'fast' });
   if (!Array.isArray(reply?.groups)) throw Error('关键词同义核对未返回分组，请重试。');
   const groups=[];
   const seen=new Set();

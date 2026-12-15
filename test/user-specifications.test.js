@@ -51,7 +51,7 @@ test('包装中每项配件分别核对，用户更正优先，双语须包含�
 
 test('五点只引用上传报告也不能越过用户参数', () => {
   const points = ['Nove velocidades','Ajuste','Use','Limpe','Guarde'].map(text=>({
-    text,zh:'使用说明',type:'使用方式',factIds:['file']
+    text:text+' durante o uso diário para obter o resultado desejado de acordo com a tarefa escolhida.',zh:'使用说明',type:'使用方式',factIds:['file']
   }));
   assert.throws(()=>bullets({points},{facts,market:'br'}),/复核规格/);
 });
@@ -104,7 +104,7 @@ c.value=c.value.replace('风速九档','风速四档');w.save(sys.argv[1])`,book
     stages:Object.fromEntries(['keywords','title','selling','points','description'].map(s=>[s,{status:s==='description'?'draft':'confirmed'}]))});
   const run = (action,data,ask=async()=>draft(9))=>execute({action,file:book.file,root,data},null,{ask,
     cases:async(action)=>{assert.equal(action,'select');return {cases:[]};}});
-  await assert.rejects(run('write',{stage:'description'}),/复核规格/);
+  await assert.rejects(run('write',{stage:'description'}),/详细描述暂未生成/);
   book=await run('confirm',{stage:'description'});
   assert.equal(book.stages.description.status,'confirmed');
   const cases=(action,payload)=>runCaseAction(action,payload,{casesDir:join(root,'cases')});

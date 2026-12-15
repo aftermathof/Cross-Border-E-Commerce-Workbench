@@ -174,7 +174,6 @@ test('新版工作流保留失败来源并在补资料、标题、五点处等�
       if (prompt.includes('核验候选卖点与本品原文')) return {supported:JSON.parse(prompt.split('\n').find(line=>line.startsWith('[{"number":'))).map(c=>c.number)};
       if (prompt.includes('提取本批卖点候选')) {
         assert.equal(options.timeoutMs, 480000);
-        assert.equal(options.reasoningEffort, 'high');
         const material = JSON.parse(prompt.split('\n').findLast(x => x.startsWith('{"product":')));
         return {candidates:[...['功率','冷风','调速','挂环','集风嘴'].map((feature,i) => ({
           ...exampleMapping(feature, i===0?'1600W':feature), themeKey:feature, point:feature, feature,
@@ -193,14 +192,14 @@ test('新版工作流保留失败来源并在补资料、标题、五点处等�
         assert.equal(manual.manual, true);
         return {
           points: [...material.sellingCandidates.filter(row => !row.manual).slice(0,4), manual].map((row,i) => ({
-            text: 'Utilização ' + i,
+            text: 'Utilização ' + i + ' durante o uso diário para obter o resultado desejado de acordo com a tarefa escolhida.',
             zh: '使用方法',
             candidateId:row.id, factIds:row.factIds,
             type: '使用方式'
           }))
         };
       }
-      if (prompt.includes('标题 195–200')) {
+      if (prompt.includes('标题 170–200')) {
         const material = JSON.parse(prompt.split('\n').findLast(x => x.startsWith('{"product":')));
         assert.ok(material.keywords.some(row=>row.term==='portátil'));
         return exampleTitle;

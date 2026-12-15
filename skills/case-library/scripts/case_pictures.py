@@ -1,8 +1,9 @@
-"""Place all archived case images on one category sheet; ownership stays in each case snapshot."""
+"""Place all archived case images on one category sheet; ownership stays in each case snapshot or gallery imageOnlyCases."""
 import hashlib
 import io
 import json
 import re
+from collections import defaultdict
 
 from case_records import record_text, set_record
 from workbook_images import add_picture, image_category
@@ -23,8 +24,30 @@ def legacy_pictures(case):
 def gallery_images(case):
     images = list(case.get("archivedImages", []))
     for i, (image, digest) in enumerate(zip(legacy_pictures(case), case.get("legacyPictureDigests", [])), 1):
-        images.append({**image, "key": f"legacy-photo:{i}", "sha256": digest})
+        images.append({**image, "key": f"legacy-photo:{image.get('legacyPosition', i)}", "sha256": digest})
     return images
+
+
+def gallery_snapshot(sheet):
+    raw = json.loads(record_text(sheet, None))
+    if isinstance(raw, dict):
+        return raw.get("rows", []), raw.get("imageOnlyCases", [])
+    return raw, []
+
+
+def gallery_image_cases(book):
+    if hasattr(book, "_image_only_cases"):
+        return book._image_only_cases
+    if PICTURES in book and is_gallery(book[PICTURES]):
+        _, cases = gallery_snapshot(book[PICTURES])
+        book._image_only_cases = list(cases)
+    else:
+        book._image_only_cases = []
+    return book._image_only_cases
+
+
+def set_gallery_image_cases(book, cases):
+    book._image_only_cases = list(cases)
 
 
 def archived_category(item, case):
@@ -54,6 +77,31 @@ def remember(book, raw):
     digest = hashlib.sha256(raw).hexdigest()
     image_pool(book)[digest] = raw
     return digest
+
+
+def missing_gallery_entries(book, gallery):
+    """Identify removed drawings, even when multiple slots archived identical bytes."""
+    rows, _ = gallery_snapshot(gallery)
+    expected = defaultdict(set)
+    for number, row in enumerate(rows, 1):
+        expected[row[3]].add(number)
+    live = defaultdict(list)
+    for drawing in gallery._images:
+        digest = remember(book, picture_bytes(drawing))
+        live[digest].append(drawing.anchor._from.row)
+    missing = set()
+    for digest, numbers in expected.items():
+        anchors = live[digest]
+        if len(anchors) >= len(numbers):
+            continue
+        present = set()
+        for anchor in anchors:
+            # Column A retains its original serial when Excel moves a gallery row.
+            serial = gallery.cell(anchor + 1, 1).value
+            present.add(serial if serial in numbers else anchor)
+        if len(present) == len(anchors) and present <= numbers:
+            missing.update(tuple(rows[n - 1][:3]) for n in numbers - present)
+    return missing
 
 
 def remove_picture_row(sheet, row):
@@ -115,17 +163,22 @@ def entries_for(case):
         raise ValueError("历史商品图片与底稿数量不符")
     for i,(item,sha) in enumerate(zip(legacy,hashes),1):
         category = archived_category(item, case)
-        yield [case["id"], "legacy", i, sha, category, item.get("promptZh") or item.get("prompt") or ""]
+        yield [case["id"], "legacy", item.get("legacyPosition", i), sha, category, item.get("promptZh") or item.get("prompt") or ""]
     for item in case.get("archivedImages", []):
         yield [case["id"], "archived", item["key"], item["sha256"], archived_category(item, case),
                item.get("promptZh") or item.get("prompt") or ""]
 
 
-def write_gallery(book, cases):
-    rows = [row for case in cases for row in entries_for(case)]
+def write_gallery(book, cases, image_only_cases=None):
+    image_only = list(gallery_image_cases(book) if image_only_cases is None else image_only_cases)
+    set_gallery_image_cases(book, image_only)
+    all_cases = [*cases, *image_only]
+    rows = [row for case in all_cases for row in entries_for(case)]
+    payload = {"rows": rows, "imageOnlyCases": image_only}
     old = book[PICTURES] if PICTURES in book and is_gallery(book[PICTURES]) else None
     if old is not None:
-        if old.cell(1, 4).value == HEADERS[3] and rows == json.loads(record_text(old, None)):
+        old_rows, old_image_only = gallery_snapshot(old)
+        if old.cell(1, 4).value == HEADERS[3] and rows == old_rows and image_only == old_image_only:
             return False
         for picture in old._images:
             remember(book, picture_bytes(picture))
@@ -146,5 +199,5 @@ def write_gallery(book, cases):
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = f"A1:D{len(rows)+1}"
     style_sheet(sheet, widths={"A":14, "B":28, "C":34, "D":66}, preserve_row_heights=True)
-    set_record(sheet, rows)
+    set_record(sheet, payload)
     return True

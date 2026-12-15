@@ -1,6 +1,6 @@
 ---
 name: input-document
-description: 解析本品资料并保存到项目 Excel。
+description: 在项目建档或导入供应商回复时，解析粘贴内容和附件，将原文、文件来源、问题对应关系及截断状态写回项目。
 ---
 
 # 输入资料

@@ -1,6 +1,6 @@
 ---
 name: product-highlights
-description: 保存 Mercado Libre 和 Amazon 同类商品详情、要点和可核实参数。
+description: 采集或补采美客多和 Amazon 同类商品页时，按所选规格保存当前价格、图片、原文要点、详情和来源证据。
 ---
 
 # 竞品详情

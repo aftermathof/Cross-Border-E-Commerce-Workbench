@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { evaluate as title } from '../skills/title-generation/scripts/validate.js';
 import { evaluate as bullets, verifySpecifications } from '../skills/five-point-writing/scripts/validate.js';
 import { evaluate as detail } from '../skills/detailed-description/scripts/validate.js';
+import { askWorkbench, hydrogenFailure } from '../lib/workbench-model.js';
 
 import { readWritingSections, peerSections } from '../skills/competitor-analysis/scripts/listing-passages.js';
 
@@ -71,11 +72,11 @@ test('五点保留类型和各条事实编号，允许 5–7 条核心卖点，�
     'Use sobre a mesa',
     'Guarde após o uso',
     'Confira a entrada'
-  ].map((text) => ({ text, zh: '操作说明', type: '使用方式', factIds: ['self'] }));
+  ].map((text) => ({ text: text + ' durante o uso diário para obter o resultado desejado de acordo com a tarefa escolhida.', zh: '操作说明', type: '使用方式', factIds: ['self'] }));
   assert.deepEqual(bullets({ points }, { facts }).points[1].factIds, ['self']);
-  assert.equal(bullets({ points: [...points, { text: 'Limpe o filtro', zh: '清洁滤网', type: '使用方式', factIds: ['self'] }] }, { facts }).points.length, 6);
-  const seven = [...points, { text: 'Limpe o filtro', zh: '清洁滤网', type: '使用方式', factIds: ['self'] },
-    { text: 'Desligue após usar', zh: '用后关闭', type: '使用方式', factIds: ['self'] }];
+  assert.equal(bullets({ points: [...points, { text: 'Limpe o filtro após o uso para retirar a poeira que ficou acumulada na entrada de ar.', zh: '清洁滤网', type: '使用方式', factIds: ['self'] }] }, { facts }).points.length, 6);
+  const seven = [...points, { text: 'Limpe o filtro após o uso para retirar a poeira que ficou acumulada na entrada de ar.', zh: '清洁滤网', type: '使用方式', factIds: ['self'] },
+    { text: 'Desligue após usar e aguarde o aparelho esfriar antes de guardá-lo no local escolhido.', zh: '用后关闭', type: '使用方式', factIds: ['self'] }];
   assert.equal(bullets({ points: seven }, { facts }).points.length, 7);
   assert.throws(() => bullets({ points: points.slice(0, 4) }, { facts }), /5–7/);
   assert.throws(() => bullets({ points: [...seven, { ...seven[0], text: 'Confira a base' }] }, { facts }), /5–7/);
@@ -154,7 +155,7 @@ test('跨市场规格只从本品和已确认上游核对，支持中文单位�
   assert.throws(() => verifySpecifications({ text: '1800 W', zh: '1800瓦' }, material), /规格/);
 });
 
-test('标题和详情的初稿与优化按栏目读取迭代方法并按版本保存引用', async (t) => {
+test('标题和详情按版本保存引用，详情遇到网络问题由 Codex 继续', async (t) => {
   const { mkdtemp, rm } = await import('node:fs/promises');
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
@@ -176,20 +177,31 @@ test('标题和详情的初稿与优化按栏目读取迭代方法并按版本�
     const versions = [];
     for (const revision of [false, true]) {
       const methodId = stage + (revision ? '-new' : '-initial');
+      const progress = [];
+      const generate = async prompt => {
+        const material = JSON.parse(prompt.split('\n').findLast(line => line.startsWith('{"product":')));
+        assert.deepEqual(material.iterationMethods.map(m=>m.id),[methodId]);
+        assert.equal(material.categoryRules,undefined);
+        assert.equal(Boolean(material.previous),revision);
+        if (stage==='title') assert.deepEqual(material.competitorTitles,[{id:'peer-title',platform:'美客多',market:'BR',title:'Secador de cabelo com difusor'}]);
+        return {...copy,usedMethodIds:revision ? [methodId] : [],...(stage==='title' && {inputIds:['peer-title']})};
+      };
       const result = await execute({action:'write',file:book.file,root,data:{stage,feedback:revision ? '调整写法' : ''}}, null, {
         cases:async (action, query) => {
           assert.deepEqual([action, query.market, query.categoryId, query.stage], ['select','br','MLB5412', stage]);
           return {cases:[],methods:[{id:methodId,stage,caseId:'case',projectId:'earlier',version:'v1',changes:[],suggestions:['先写用途']}]};
         },
-        ask:async prompt => {
-          const material = JSON.parse(prompt.split('\n').findLast(line => line.startsWith('{"product":')));
-          assert.deepEqual(material.iterationMethods.map(m=>m.id),[methodId]);
-          assert.equal(material.categoryRules,undefined);
-          assert.equal(Boolean(material.previous),revision);
-          if (stage==='title') assert.deepEqual(material.competitorTitles,[{id:'peer-title',platform:'美客多',market:'BR',title:'Secador de cabelo com difusor'}]);
-          return {...copy,usedMethodIds:revision ? [methodId] : [],...(stage==='title' && {inputIds:['peer-title']})};
-        }
+        onProgress:label=>progress.push(label),
+        ask:stage==='title' ? generate : (prompt,options) => askWorkbench(prompt,options,{
+          hydrogen() { throw hydrogenFailure(null,'There was a network issue connecting to the server, please try again.',480000); },
+          codex:generate
+        })
       });
+      if (stage==='description') {
+        assert.ok(progress.some(label=>label.includes('Codex')));
+        assert.ok(progress.every(label=>!label.includes('调用失败') && !label.includes('额度不足')));
+        assert.equal(result.sheets.详细描述.find(row=>row.id==='current').text,copy.text);
+      }
       const version = result.sheets[sheet].find(row => row.id === 'current').version;
       assert.ok(!versions.includes(version));
       versions.push(version);
@@ -283,7 +295,7 @@ test('写作入口读取五点方法和模板，隔离旧批材料，错误引�
           'Confira o encaixe',
           'Escolha o modo',
           'Posicione a base'
-        ].map((text,i) => ({ text, zh: '操作说明', type: '使用方式', candidateId:material.sellingCandidates[i].id,
+        ].map((text,i) => ({ text: text + ' durante o uso diário para obter o resultado desejado de acordo com a tarefa escolhida.', zh: '操作说明', type: '使用方式', candidateId:material.sellingCandidates[i].id,
           factIds: material.sellingCandidates[i].factIds })),
         inputIds: [factId, 'obs'],
         used: ['a/p'], usedMethodIds:[attempts === 1 ? 'unknown' : 'M1']

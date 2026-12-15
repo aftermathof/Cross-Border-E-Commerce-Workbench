@@ -1,6 +1,6 @@
 ---
 name: review-analysis
-description: 采集两站买家评价并为产品核对及描述提取证据。
+description: 按商品采集、补采或重新分析美客多和 Amazon 买家评价时，保存原话、覆盖情况及能支持选购判断的使用体验。
 ---
 
 # 评论与竞品分析

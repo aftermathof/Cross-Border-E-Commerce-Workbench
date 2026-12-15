@@ -6,24 +6,32 @@ import { join, basename } from 'node:path';
 import { classifyReferences, derivePrompt, optimizePrompt, planTopic } from '../skills/image-generation/scripts/engine.js';
 import { slotAssignment } from '../skills/image-generation/scripts/visual-topics.js';
 
+const reviewPass = {sellingPoint:'与选题一致',scene:'符合项目',comparison:'已核对参考图',issues:[]};
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADElEQVR4nGP8zwACAAYIAQFazwZIAAAAAElFTkSuQmCC','base64');
 const category = '产品对比';
-const options = {project:{name:'样品',market:'BR',facts:[{field:'安装',value:'配三脚架及磁吸支架'}],sellingPoints:[{point:'两种固定方式',proof:'配三脚架及磁吸支架'}],userSpecifications:[{parameter:'高度',value:'80 cm'}]}, category,index:3,
+const options = {project:{name:'样品',market:'BR',facts:[{field:'安装',value:'配三脚架及磁吸支架'}],sellingPoints:[{point:'两种固定方式',proof:'配三脚架及磁吸支架'}],userSpecifications:[{parameter:'高度',value:'80 cm'}]}, category,index:2,
   references:[{id:'r1',bytes:pixel}], priorSlots:[{index:1,topic:'光线可见度',prompt:'白天清楚可见'}]};
 
-test('九个默认图位逐行读取 Skill 分镜，换类时只提供当前类别候选',async()=>{
-  const categories=['主图','产品展示','产品展示','产品对比','产品对比','产品对比','用户体验','用户体验','用户体验'];
+test('九个默认图位按新强规则顺序逐行读取 Skill 规则，换类时只提供当前类别候选',async()=>{
+  const categories=['主图','产品对比','产品展示','产品展示','产品展示','产品展示','用户体验','用户体验','产品展示'];
   const assignments=[];
   for (let index=1;index<=9;index++)
     assignments.push(await slotAssignment({index,category:categories[index-1]}));
-  assert.ok(assignments.every((item,i)=>item.startsWith('当前图位分镜（第 '+(i+1)+' 张）')));
+  assert.ok(assignments.every((item,i)=>item.startsWith('当前图位任务（第 '+(i+1)+' 张 · ')));
   await assert.rejects(slotAssignment({index:2,category:'主图'}),/第 1 张固定/);
   await assert.rejects(slotAssignment({index:1,category:'产品展示'}),/第 1 张固定/);
-  assert.match(assignments[6],/场景/);
-  assert.match(assignments[7],/人群|女性|儿童/);
+  assert.match(assignments[0],/主图/);
+  assert.match(assignments[1],/对比图/);
+  assert.match(assignments[2],/产品细节展示/);
+  assert.match(assignments[3],/卖点展示/);
+  assert.match(assignments[4],/另一个卖点展示/);
+  assert.match(assignments[5],/完整的产品和配件介绍.*引出支线/);
+  assert.match(assignments[6],/场景展示.*多小图组合/);
+  assert.match(assignments[7],/模特使用体验.*模特/);
+  assert.match(assignments[8],/完整的参数展示.*品牌.*使用注意事项/);
   const changed=await slotAssignment({index:7,category:'产品对比'});
   assert.match(changed,/已改为「产品对比」/);
-  assert.ok(!changed.includes(assignments[6].split('：')[1]));
+  assert.ok(!changed.includes('多小图组合'));
 });
 
 test('分类短槽位绑定到真实附件，乱序仍能还原原图编号，读不到的图单独返回', async () => {
@@ -107,29 +115,36 @@ test('维度规划核对本品证据、同类历史及改词，缺证或非法�
     assert.equal(op,'analyze');
     for (const term of ['配三脚架及磁吸支架','白天清楚可见','换成安装方式对比','两种固定方式','80 cm']) assert.ok(req.prompt.includes(term));
     assert.match(req.prompt,/双分栏/);
-    return proposed;
+    return {...proposed,sellingPointNumber:1};
   });
-  assert.deepEqual(result,proposed);
+  assert.deepEqual(result,{...proposed,evidence:'两种固定方式。'+proposed.evidence});
   await assert.rejects(planTopic(input,async()=>({...proposed,evidence:''})),/依据|证据/);
   await assert.rejects(planTopic(input,async()=>({...proposed,conflictIndex:8})),/图位/);
 });
 
-test('参考图按四张分批反推，优化建议作用于中文稿', async () => {
-  const references = Array.from({length:5},(_,i)=>({id:'r'+i,bytes:pixel,source:i<2?'品类库':'当前竞品'}));
+test('参考图严格上限 2 张，以第 1 张为主参考并携带具体参考次图的点', async () => {
+  const references = Array.from({length:3},(_,i)=>({id:'r'+i,bytes:pixel,source:i===0?'品类库':'当前竞品'}));
   const draft = {prompt:'支架靠左，保留右侧空间'};
   let count = 0;
   const result = await derivePrompt({...options,project:{...options.project,market:'MX'},references,
+    secondaryRefFocus:'只借鉴第 2 张图的局部放大圆窗和引出支线标注样式',
     previousPrompt:'支架放在正中央',suggestion:'改在左侧'},async (op,req)=>{
     assert.equal(op,'analyze');
+    if(req.agent==='prompt-reviewer') return reviewPass;
+    if(req.agent==='director') return draft;
     if (req.images.length) {
-      assert.equal(req.images.length,count?1:4);
-      assert.match(req.prompt,/借构图/u);
+      assert.equal(req.images.length,2,'严格上限 2 张参考图');
+      assert.match(req.prompt,/image-prompt-reverse/u);
+      assert.match(req.prompt,/可观察的设计做法/u);
       return {observations:req.images.map(()=>({number:++count,evidence:'设计记录'+count}))};
     }
     assert.match(req.prompt,/两种固定方式/u);
     assert.match(req.prompt,/80 cm/u);
-    assert.equal(count,5);
-    for (let i=1;i<=count;i++) assert.ok(req.prompt.includes('设计记录'+i));
+    assert.equal(count,2);
+    assert.ok(req.prompt.includes('设计记录1'));
+    assert.ok(req.prompt.includes('设计记录2'));
+    assert.match(req.prompt,/第 1 张为主设计参考/u);
+    assert.match(req.prompt,/只借鉴第 2 张图的局部放大圆窗和引出支线标注样式/u);
     assert.match(req.prompt,/"source":"品类库"/u);
     assert.match(req.prompt,/"source":"当前竞品"/u);
     assert.match(req.prompt,/支架放在正中央/u);
@@ -138,28 +153,59 @@ test('参考图按四张分批反推，优化建议作用于中文稿', async ()
     assert.match(req.prompt,/"language":"墨西哥西班牙语"/u);
     return draft;
   });
-  assert.equal(count,5);
+  assert.equal(count,2);
   assert.deepEqual(result,draft);
 });
 
-test('图 2 重新选题时区分旧稿、当前卖点与参考图画法', async () => {
+test('图 4 重新选题时区分旧稿、当前卖点与参考图画法', async () => {
   const project = {name:'激光水平仪',market:'BR',sellingPoints:[{point:'沿水平线排齐砖沿，沿竖线对齐砖缝',proof:'16 条水平和垂直绿线'}]};
-  const result = await planTopic({project,index:2,category:'产品展示',reusingDraft:true,
-    prompt:'放大三脚架摇柄',references:[{designEvidence:'参考图用箭头放大手柄'}]},async (operation,{prompt})=>{
+  const result = await planTopic({project,index:4,category:'产品展示',reusingDraft:true,
+    prompt:'放大三脚架摇柄',topic:'过期主题',evidence:'过期依据',references:[{designEvidence:'参考图用箭头放大手柄'}]},async (operation,{prompt})=>{
     assert.equal(operation,'analyze');
+    assert.doesNotMatch(prompt,/放大三脚架摇柄|过期主题|过期依据/);
     for (const phrase of ['沿竖线对齐砖缝','参考图用箭头放大手柄','上次保存的稿件','拿掉它，买家会漏掉哪条必要信息'])
       assert.ok(prompt.includes(phrase),phrase);
-    assert.doesNotMatch(prompt,/在整机上标出一个关键位置，放大相同部位/);
-    return {topic:'贴砖对缝',evidence:project.sellingPoints[0].proof,conflictIndex:0,reason:''};
+    return {sellingPointNumber:1,topic:'贴砖对缝',evidence:project.sellingPoints[0].proof,conflictIndex:0,reason:''};
   });
   assert.equal(result.topic,'贴砖对缝');
 });
 
-test('重组复用逐图记录，只读取缺少分析的原图并保持勾选顺序',async()=>{
-  const references=[{id:'old',designEvidence:'原图观察'},{id:'new',bytes:pixel}];
+test('换类后按当前任务选题，同一次逆向与写稿共用模型回退状态', async () => {
+  const {createImageRunner} = await import('../skills/image-generation/scripts/engine.js');
+  const ref = {id:'r1',bytes:pixel};
+  const calls = [];
+  const imageRunner = createImageRunner({
+    analyze() { calls.push('逆向首选'); throw Error('服务暂时不可用'); }
+  }, {
+    analyze({images,prompt,agent}) {
+      if(agent==='prompt-reviewer') {calls.push('独立审核');return reviewPass;}
+      if (images.length && agent!=='director') {
+        calls.push('逆向接替');
+        return {observations:[{number:1,evidence:'窄边分栏比较'}]};
+      }
+      calls.push('提示词');
+      assert.match(prompt, /"slotTitle":"产品对比"/);
+      return {prompt:'在同一画面比较两种固定方式。'};
+    }
+  });
+  const input = {...options,index:7,references:[ref],imageRunner,
+    saveDesigns(rows) { ref.designEvidence = rows[0].evidence; }};
+  const plan = await planTopic(input,async (_operation,{prompt}) => {
+    calls.push('选题');
+    assert.match(prompt, /"slotTitle":"产品对比"/);
+    assert.doesNotMatch(prompt, /"slotTitle":"场景展示"/);
+    return {sellingPointNumber:1,topic:'两种固定方式',evidence:'配三脚架及磁吸支架',conflictIndex:0,reason:''};
+  });
+  await derivePrompt({...input,...plan});
+  assert.deepEqual(calls,['逆向首选','逆向接替','选题','提示词','独立审核','提示词']);
+});
+
+test('重组复用逐图记录，只读取缺少分析的原图并保持主次顺序',async()=>{
+  const references=[{id:'old',bytes:pixel,designEvidence:'原图观察'},{id:'new',bytes:pixel}];
   const saved=[];
   const draft=await derivePrompt({...options,references,saveDesigns:rows=>saved.push(...rows)},async(op,req)=>{
-    if(req.images.length) {
+    if(req.agent==='prompt-reviewer') return reviewPass;
+    if(req.images.length && req.agent!=='director') {
       assert.equal(req.images.length,1);
       return {observations:[{number:2,evidence:'新图观察'}]};
     }
@@ -173,7 +219,9 @@ test('重组复用逐图记录，只读取缺少分析的原图并保持勾选�
 test('优化中文提示词保留指定画面文案', async () => {
   const input = {...options,references:[],project:{...options.project,market:'MX'},prompt:'支架靠左。铭牌印“A-12”。',suggestion:'改为俯拍'};
   const draft = {prompt:'俯拍支架，保持左侧位置和铭牌“A-12”。'};
-  const revised = await optimizePrompt(input,async (_op,{prompt:request})=>{
+  const revised = await optimizePrompt(input,async (_op,{prompt:request,agent})=>{
+    if(agent==='prompt-reviewer') return reviewPass;
+    if(agent==='director') return draft;
     assert.ok(request.includes(input.prompt.replaceAll('"','\\"')));
     assert.ok(request.includes(input.suggestion));
     assert.match(request.split('\n').at(-1), /当前为副图：禁止新增 Logo/u);
@@ -188,10 +236,11 @@ test('主图反推最终写稿与优化都携带最新整套上传图，包括�
   t.after(()=>rm(dir,{force:true,recursive:true}));
   const ownPhotos = ['main.png','logo.png','kit.png'].map(name=>join(dir,name));
   await Promise.all(ownPhotos.map(file=>writeFile(file,pixel)));
-  const input = {...options,index:1,category:'主图',references:[{id:'r1',designEvidence:'参考构图'}],
+  const input = {...options,index:1,category:'主图',references:[{id:'r1',bytes:pixel,designEvidence:'参考构图'}],
     directory:dir,ownPhotos,previousPrompt:'只放三脚架',prompt:'只放三脚架',suggestion:'展示随附件'};
   const draft = {prompt:'主机居中，其余配件按当前清单分组摆放。'};
-  async function inspect(op,{images,prompt}) {
+  async function inspect(op,{images,prompt,agent}) {
+    if(agent==='prompt-reviewer') return reviewPass;
     assert.equal(op,'analyze');
     assert.deepEqual(images.map(file=>basename(file)),['own-product-1.png','own-product-2.png','own-product-3.png']);
     assert.match(prompt,/套装清单/);

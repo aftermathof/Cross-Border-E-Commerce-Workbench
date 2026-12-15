@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { validateTitle } from './engine.js';
+import { settings, validateTitle } from './engine.js';
 import { verifySpecifications } from '../../../lib/listing-specifications.js';
 import { countChars, oneLine } from '../../../lib/utils.js';
 import { canUseInListing } from '../../keyword-research/scripts/terms.js';
@@ -17,22 +17,28 @@ function knownParameter({field='',value=''}) {
 
 export function evaluate(raw, material = {}, {fromConfirmedKeywords = false} = {}) {
   const count = countChars(oneLine(raw?.text));
-  if (count < 195 || count > 200)
-    throw Error('标题实测 ' + count + ' 个字符，需要 195–200；请按差额调整有依据的搜索词组并同步中文。');
+  if (count < settings.minChars || count > settings.maxChars)
+    throw Error(`标题实测 ${count} 个字符，需要 ${settings.minChars}–${settings.maxChars}；请按差额调整有依据的搜索词组并同步中文。`);
   const knownPhrases = Array.isArray(raw.roles) && raw.roles.length ? raw.roles : material.keywords || [];
   const result = validateTitle({ ...raw, roles: knownPhrases }, material.product?.category, material.facts, material.market, material.identifiers);
   if (!result.roles.length) throw Error('请填写标题中的连续原文词组和对应的中文释义。');
   if (material.product || raw.coverage) {
-    // Only newly generated drafts need this check. Existing Excel edits still use validateTitle.
+    // Coverage applies to newly generated drafts.
     const coverage=raw.coverage || {};
     const required=['product','need'];
     const available=(material.keywords || []).filter(k=>k.active!==false && canUseInListing(k));
     const facts=(material.facts || []).filter(present);
     if (facts.some(knownParameter) || available.some(k=>k.layer==='属性' || k.intent==='规格属性'))
       required.push('parameter');
+    const lowerText = result.text.toLocaleLowerCase();
     for (const field of ['product','parameter','need','scene']) {
-      const phrase=oneLine(coverage[field]);
-      if ((required.includes(field) && !phrase) || (phrase && !result.text.toLocaleLowerCase().includes(phrase.toLocaleLowerCase()))) {
+      let phrase=oneLine(coverage[field]);
+      if (phrase && !lowerText.includes(phrase.toLocaleLowerCase())) {
+        // Recover cleanly when the model joins multiple real title fragments with commas/slashes.
+        const matched = phrase.split(/[,，;；/、]+/u).map(oneLine).find(part => part && lowerText.includes(part.toLocaleLowerCase()));
+        if (matched) phrase = matched;
+      }
+      if ((required.includes(field) && !phrase) || (phrase && !lowerText.includes(phrase.toLocaleLowerCase()))) {
         throw Error('请在 coverage.'+field+' 填写标题中对应的连续原文，并覆盖本品事实及可用标题词支持的购买意图。');
       }
     }

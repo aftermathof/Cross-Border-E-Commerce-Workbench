@@ -5,7 +5,7 @@ import { listingFacts, userSpecifications, verifySpecifications } from '../../..
 import { canUseInListing } from '../../keyword-research/scripts/terms.js';
 import { isPriceDimension } from '../../../public/js/price-fields.js';
 import { usableReviewThemes, usableComparisons } from '../../review-analysis/scripts/passages.js';
-import { packBySize, evidenceExcerpts, scooterWheelDimension } from '../../competitor-analysis/scripts/evidence-packets.js';
+import { packBySize, evidenceExcerpts, mapLimit, scooterWheelDimension } from '../../competitor-analysis/scripts/evidence-packets.js';
 import { confirmedKeywordFacts } from '../../../public/js/keyword-number.js';
 import { peerSections } from '../../competitor-analysis/scripts/listing-passages.js';
 import { competitorReferences } from '../../../lib/competitor-archive.js';
@@ -77,16 +77,16 @@ function verifiedSellingCandidate(row) {
 }
 
 async function auditSellingEvidence(rows,byFact,ask) {
-  const accepted=[];
-  for (const packet of packBySize(rows,r=>r.proof.length+r.point.length+r.feature.length,3600,8)) {
+  const packets=packBySize(rows,r=>r.proof.length+r.point.length+r.feature.length,3600,8);
+  const verified=await mapLimit(packets,4,async packet=>{
     const claims=packet.map((row,i)=>({number:i+1,point:row.point,feature:row.feature,benefit:row.benefit,scenario:row.scenario,
       proof:row.factQuotes.map(q=>({field:byFact.get(q.factId).field,question:byFact.get(q.factId).supplierQuestion,quote:q.quote}))}));
-    const verdict=await ask('核验候选卖点与本品原文。只根据每项给出的本品引文及对应的供应商问题，逐项检查功能、使用条件和收益。语义等价或可直接得出的操作收益可通过；凭空增加的功能、比较、承诺、性能或不符工况的说法应剔除。同时检查该项是否提供确定功能、能直接完成的操作或对使用有价值的参数。声称随箱配备某件物品时，引文须能证明当前规格包含它，单凭兼容或另购说明不通过。仅描述壳色、解释型号、帮助核实规格或避免买错的条目不通过。行业标配的例行操作（如收纳时锁摆锤）不通过。只有抽象功能名、读后仍不知道最终能做成什么的条目也不通过。仅报容量而没有操作收益的卖点不通过。使用时长必须由本品原文直接支持，保留模式、单块或合计等条件。返回 {"supported":[通过项的整数序号]}，无可用项返回空数组。\n'+JSON.stringify(claims),'正在核验候选卖点的本品依据');
+    const verdict=await ask('核验候选卖点与本品原文。只根据每项给出的本品引文及对应的供应商问题，逐项检查功能、使用条件和收益。语义等价或可直接得出的操作收益可通过；凭空增加的功能、比较、承诺、性能或不符工况的说法应剔除。同时检查该项是否提供确定功能、能直接完成的操作或对使用有价值的参数。声称随箱配备某件物品时，引文须能证明当前规格包含它，单凭兼容或另购说明不通过。仅描述壳色、解释型号、帮助核实规格或避免买错的条目不通过。行业标配的例行操作（如收纳时锁摆锤）不通过。只有抽象功能名、读后仍不知道最终能做成什么的条目也不通过。仅报容量而没有操作收益的卖点不通过。使用时长必须由本品原文直接支持，保留模式、单块或合计等条件。返回 {"supported":[通过项的整数序号]}，无可用项返回空数组。\n'+JSON.stringify(claims),'正在核验候选卖点的本品依据',{tier:'fast'});
     if (!Array.isArray(verdict?.supported) || verdict.supported.some(n=>!Number.isInteger(n) || n<1 || n>packet.length))
       throw Error('卖点核验未返回有效的条目编号，请重试。');
-    accepted.push(...packet.filter((_,i)=>verdict.supported.includes(i+1)));
-  }
-  return accepted;
+    return packet.filter((_,i)=>verdict.supported.includes(i+1));
+  });
+  return verified.flat();
 }
 
 function currentManualProof(row,facts=[]) {
@@ -223,7 +223,7 @@ async function completeProposals(proposals, inputs, ask) {
     '根据本批输入及原候选已有证据补全。只使用已有本品引文，不能编造参数、承诺或引用。',
     JSON.stringify({missing, facts:inputs.facts.filter(f=>missing.some(m=>m.candidate?.factIds?.includes(f.id)))})
   ].join('\n');
-  const response = await ask(prompt, '正在补全候选卖点缺失字段');
+  const response = await ask(prompt, '正在补全候选卖点缺失字段', {tier:'fast'});
   const repairs = Array.isArray(response?.repairs) ? response.repairs : [];
   const completed = [...proposals];
   const issues = [];
@@ -254,7 +254,7 @@ async function rankSellingPackets(rows, ask) {
   if (rows.length < 2) return rows;
   const candidates = rows.map(({themeKey, point, benefit, proof, reason, priority}, i) =>
     ({number:i+1, themeKey, point, benefit, proof, reason, priority}));
-  const result = await ask('综合各批已核验的候选卖点。每个购买问题和实际收益相同的候选归到一组，组内把条件更清楚、本品依据更直接的一项放在首位。独立需求各自成组。按购买影响和证据强度排列各组，后批的新需求同样参与排序。每个输入编号都必须出现且仅出现一次。返回 {"groups":[[编号,同组编号],[编号]]}。\n'+JSON.stringify(candidates), '正在综合各批候选卖点');
+  const result = await ask('综合各批已核验的候选卖点。每个购买问题和实际收益相同的候选归到一组，组内把条件更清楚、本品依据更直接的一项放在首位。独立需求各自成组。按购买影响和证据强度排列各组，后批的新需求同样参与排序。每个输入编号都必须出现且仅出现一次。返回 {"groups":[[编号,同组编号],[编号]]}。\n'+JSON.stringify(candidates), '正在综合各批候选卖点', {tier:'fast'});
   const groups = result?.groups;
   const numbers = Array.isArray(groups) ? groups.flat() : [];
   if (numbers.length !== rows.length || new Set(numbers).size !== rows.length ||
@@ -335,11 +335,10 @@ export async function prepareSellingCandidates(book, ask, {force = false} = {}) 
   const proposals = [];
   let packetCount = 0;
   if (facts.length) {
-    const compactFacts=[];
-    for(const f of inputs.facts) {
+    const compactFacts=(await mapLimit(inputs.facts, 3, async f => {
       const segments=await evidenceExcerpts([f.value],book.project.name+' · '+f.field+' · 保留买家能感知的使用结果、工作时长及对应工况；如有配件清单，保留当前规格的随附或另购原句及对应数量',ask,Math.max(300,Math.floor(6000/facts.length)));
-      if (segments.length) compactFacts.push({...f,value:segments.join('\n')});
-    }
+      return segments.length ? {...f,value:segments.join('\n')} : null;
+    })).filter(Boolean);
     const usedReviews=new Set();
     const evidence=inputs.comparisons.map(comparison=>{
       const reviewThemes=inputs.reviewThemes.filter(t=>comparison.reviewThemeIds?.includes(t.id));
@@ -350,17 +349,19 @@ export async function prepareSellingCandidates(book, ask, {force = false} = {}) 
     const comparisonsByPacket=packBySize(evidence,r=>JSON.stringify(r).length,5500,10);
     const passagesByPacket=peerPassagePackets(pages);
     packetCount=Math.max(1, comparisonsByPacket.length, passagesByPacket.length);
-    for(let i=0; i<packetCount; i++) {
+    const packetIndices=Array.from({length:packetCount},(_,i)=>i);
+    const perPacketProposals=await mapLimit(packetIndices,3,async i=>{
       const packet=comparisonsByPacket[comparisonsByPacket.length === 1 ? 0 : i] || [];
       const peerPassages=passagesByPacket[passagesByPacket.length === 1 ? 0 : i] || [];
       const comparisons = packet.flatMap(p => p.comparison || []);
       const reviewThemes = [...new Map(packet.flatMap(p => p.reviewThemes).map(r => [r.id,r])).values()];
       const material = {...inputs, facts:compactFacts, comparisons, reviewThemes, peerPassages};
       const covered = new Set(retainedTopics);
+      const localProposals = [];
       let more;
       do {
         const input={...material,alreadyCovered:[...covered]};
-        const prompt=[mappingPrompt,'提取本批卖点候选。每次至多 5 条新购买需求，按优先级排序，字段各用一句短话。若此批仍有证据支持其他不同需求，hasMore 填 true。alreadyCovered 含保留的手工卖点和已覆盖的主题。同一部件做同一件事只保留一条，换个场景或措辞也不重复。',template,JSON.stringify(input)].join('\n\n');
+        const prompt=[mappingPrompt,'提取本批卖点候选。每次至多 12 条新购买需求，按优先级排序，字段各用一句短话。若此批仍有证据支持其他不同需求，hasMore 填 true。alreadyCovered 含保留的手工卖点和已覆盖的主题。同一部件做同一件事只保留一条，换个场景或措辞也不重复。',template,JSON.stringify(input)].join('\n\n');
         let result=await ask(prompt);
         const chinese=result=>Array.isArray(result?.candidates) && result.candidates.every(r=>!r?.point ||
           (/\p{Script=Han}/u.test(r.point) || /^[A-Z\d][A-Z\d +/.\-]{0,15}$/u.test(r.point)) && (!r.benefit || /\p{Script=Han}/u.test(r.benefit)));
@@ -378,10 +379,12 @@ export async function prepareSellingCandidates(book, ask, {force = false} = {}) 
         const completed=await completeProposals(fresh,material,ask);
         const previousSize=covered.size;
         for (const row of completed) covered.add(row.themeKey);
-        proposals.push(...completed);
+        localProposals.push(...completed);
         more=result.hasMore===true && covered.size>previousSize;
       } while(more);
-    }
+      return localProposals;
+    });
+    proposals.push(...perPacketProposals.flat());
   }
   const byFact = new Map(facts.map((r) => [r.id, r])),
     byAnalysis = new Map(analysis.map((r) => [r.id, r])),

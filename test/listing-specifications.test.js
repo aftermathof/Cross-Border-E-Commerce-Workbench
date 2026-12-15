@@ -9,9 +9,9 @@ import { evaluate as title } from '../skills/title-generation/scripts/validate.j
 import { evaluate as points } from '../skills/five-point-writing/scripts/validate.js';
 import { evaluate as description } from '../skills/detailed-description/scripts/validate.js';
 import { createProject, commitProject, readProject } from '../lib/project-workbook.js';
-import { validateStoredCopy } from '../skills/wo-mercado-workbench/scripts/stored-copy.js';
+import { runCaseAction } from '../lib/case-library.js';
 import { execute } from '../skills/wo-mercado-workbench/scripts/run.js';
-import { exampleTitle, exampleDescription } from './fixtures/listing-material.js';
+import { exampleTitle, exampleDescription, examplePoints } from './fixtures/listing-material.js';
 
 test('历史稿的当地正文按目标市场复核数值，保留中文和型号原样', () => {
   for (const [market,valid,invalid] of [['mx','1,200.5','1.200,5'],['br','1.200,5','1,200.5']]) {
@@ -26,11 +26,11 @@ test('标题、五点和详情分别核实正文和中文中的噪声值', () =>
   const facts = [{ id:'noise', field:'工作噪声', value:'75 dB' }];
   const heading = { ...exampleTitle, text:exampleTitle.text.replace('220 V','75 dB'),
     zh:'工作噪声 75 分贝', coverage:{ ...exampleTitle.coverage, parameter:'75 dB' } };
-  const bullet = { text:'Ruído de 75 dB', zh:'噪声 75 分贝', type:'使用方式', factIds:['noise'] };
+  const bullet = { text:'Ruído de 75 dB durante o funcionamento do aparelho enquanto você seca o cabelo em casa.', zh:'噪声 75 分贝', type:'使用方式', factIds:['noise'] };
   const detail = { text:'Ruído de 75 dB. ' + exampleDescription.text, zh:'噪声 75 分贝。' + exampleDescription.zh };
   for (const [copy, evaluate] of [
     [heading, data => title(data, {facts,market:'br'})],
-    [bullet, data => points({points:[data,...['Ajuste','Use','Limpe','Guarde'].map(text => ({...bullet,text,zh:'使用说明'}))]}, {facts,market:'br'})],
+    [bullet, data => points({points:[data,...['Ajuste','Use','Limpe','Guarde'].map(text => ({...bullet,text:text+' durante o uso diário para obter o resultado desejado de acordo com a tarefa escolhida.',zh:'使用说明'}))]}, {facts,market:'br'})],
     [detail, data => description(data,{facts,market:'br'})]
   ]) {
     assert.doesNotThrow(() => evaluate(copy));
@@ -123,18 +123,52 @@ test('复核历史稿只检查当前已确认的量纲，已有事实仍按参�
   assert.throws(()=>check('20 dB'), /复核规格/);
 });
 
-test('确认历史稿和 Excel 改稿时采用用户核对的规格', () => {
-  const row = {text:exampleTitle.text,zh:exampleTitle.zh,id:'current',version:'historical'};
-  const book = {project:{market:'BR'},sheets:{本品资料:[],版本记录:[]}};
-  assert.equal(validateStoredCopy(book,'title',row).text,row.text);
-  assert.doesNotThrow(()=>validateStoredCopy(book,'title',{...row,zh:'吹风机'}));
-  book.sheets.版本记录.push({source:'外部 Excel',reference:'标题:current',after:row});
-  assert.doesNotThrow(()=>validateStoredCopy(book,'title',row));
-  book.sheets.本品资料.push({field:'电压',value:'220 V'});
-  assert.equal(validateStoredCopy(book,'title',row).text,row.text);
-  book.sheets.本品资料=[{field:'本品资料',value:'30 m、2 mm'}];
-  const detail={text:'Tripé de 1,2 m.',zh:'随附 1.2 米三脚架。'};
-  assert.equal(validateStoredCopy(book,'description',detail).text,detail.text);
+test('确认与入库直接使用当前详情，不要求重新对齐规格或段落', async t => {
+  const root = await mkdtemp(join(tmpdir(),'wb-confirm-copy-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  let book = await createProject({market:'br',category:'MLB5412',name:'水平仪',price:99,projectsDir:root});
+  const detail = {id:'current',version:'edited',text:'Faixa de 3°.\n\nUse na parede.',zh:'用于墙面。'};
+  const upstream = Object.fromEntries(['keywords','title','selling','points'].map(name=>[name,{status:'confirmed'}]));
+  book = await commitProject(book.file,{expectedRevision:book.revision,project:{flow:'description'},
+    stages:{...upstream,description:{status:'review',excelEdited:true}},append:{详细描述:[detail]}});
+  book = await execute({action:'confirm',file:book.file,root,data:{stage:'description'}},null,{
+    ask:()=>assert.fail('确认详情不需要生成或复核')
+  });
+  assert.equal(book.stages.description.status,'confirmed');
+  const current = book.sheets.详细描述.find(row=>row.id==='current');
+  for (const key of ['text','zh','version']) assert.equal(current[key],detail[key]);
+  const cases = (operation,payload)=>runCaseAction(operation,payload,{casesDir:join(root,'cases')});
+  await execute({action:'caseArchiveOwn',file:book.file,root,
+    data:{stage:'description',confirmed:true,expectedRevision:book.revision}},null,{cases,ask:async()=>({})});
+  const inventory = await cases('list',{market:'br',categoryId:book.project.categoryId});
+  assert.equal(inventory.cases[0].description,detail.text);
+});
+
+test('确认五点后，详情的 3° 校验只交给模型自动修正', async t => {
+  const root = await mkdtemp(join(tmpdir(),'wb-confirm-and-write-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  let book = await createProject({market:'br',category:'MLB5412',name:'水平仪',price:99,projectsDir:root,
+    facts:[{field:'自动找平范围',value:'±3°',confirmed:true},{field:'投线覆盖角度',value:'360°',confirmed:true}]});
+  book = await commitProject(book.file,{expectedRevision:book.revision,project:{flow:'points'},
+    stages:{keywords:{status:'confirmed'},title:{status:'confirmed'},selling:{status:'confirmed'},points:{status:'draft'}},
+    append:{五点:[{id:'current',version:'original',...examplePoints}]}});
+  let attempts = 0;
+  await assert.rejects(execute({action:'confirm',file:book.file,root,
+    data:{stage:'points',generateDescription:true}},null,{
+    cases:async()=>({cases:[]}),
+    ask:async prompt=>{
+      if (++attempts>1) assert.match(prompt,/请复核规格 3 °/u);
+      return {text:'Ângulo de 3°.',zh:'角度 3°。'};
+    }
+  }),error=>{
+    assert.match(error.message,/五点描述已确认.*详细描述暂未生成/u);
+    assert.doesNotMatch(error.message,/请复核规格|3 °/u);
+    return true;
+  });
+  assert.equal(attempts,3);
+  const saved = await readProject(book.file,{readOnly:true});
+  assert.equal(saved.stages.points.status,'confirmed');
+  assert.equal(saved.sheets.五点.find(row=>row.id==='current').version,'original');
 });
 
 test('写作保存前反馈冲突，校正后生成一版，连续失败保留这版', async t => {
@@ -157,7 +191,11 @@ test('写作保存前反馈冲突，校正后生成一版，连续失败保留�
   assert.equal(attempts,2);
   assert.equal(saved.sheets.详细描述.find(row=>row.id==='current').text,draft(75).text);
   attempts = 0;
-  await assert.rejects(write(async()=>{attempts++;return draft(20);}),/复核规格.*20 dB/);
+  await assert.rejects(write(async()=>{attempts++;return draft(20);}), error => {
+    assert.match(error.message,/详细描述暂未生成/u);
+    assert.match(error.cause?.message,/复核规格.*20 dB/u);
+    return true;
+  });
   assert.equal(attempts,3);
   const reopened = await readProject(book.file);
   for (const sheet of ['详细描述','版本记录','案例引用']) assert.deepEqual(reopened.sheets[sheet],saved.sheets[sheet]);
@@ -170,5 +208,24 @@ test('工作距离、精度与三脚架高度按各自的参数核对', () => {
   check('Alcance de até 30 m.', '最大工作距离 30 米。');
   check('Precisão de 2 mm.', '激光精度 2 毫米。');
   check('Tripé de 1,2 m.', '随附 1.2 米三脚架。');
+  check('Kit com tripé de 1,2 m e 2 baterias.', '套装含 1.2 米三脚架与 2 块电池。');
   assert.throws(() => check('O alcance é de 1,2 m.', '工作距离 1.2 米。'), /请复核规格/);
+});
+
+test('360° 投线与 3° 自动找平按各自参数核对，不被品名修饰词 autonivelante 误伤', () => {
+  const facts = [
+    {field:'本品资料',value:'Intervalo de autonivelamento: 3°'},
+    {field:'360° 全向投线',value:'360° · 360° 全向投线'}
+  ];
+  const check = (text, zh) => verifySpecifications({text, zh}, {facts,market:'br',checkTranslation:true,preserveUnits:true});
+  assert.doesNotThrow(() => check(
+    'Nível a laser autonivelante de 16 linhas verdes com projeção horizontal e vertical em 360°',
+    '16线绿光自动找平激光水平仪，360°水平与垂直投线'
+  ));
+  assert.doesNotThrow(() => check(
+    'Nível a laser autonivelante 16 linhas verdes 360° com autonivelamento de 3°',
+    '16线绿光自动找平激光水平仪 360°全向投线，3°自动找平'
+  ));
+  assert.throws(() => check('Autonivelamento de 360°', '自动找平 360°'), /请复核规格/);
+  assert.throws(() => check('Projeção em 3°', '3°投线'), /请复核规格/);
 });

@@ -9,6 +9,21 @@ const MAX_DECODED_PNG = 150 * 1024 * 1024;
 const pythonScript = fileURLToPath(new URL('./raster.py', import.meta.url));
 const windowsScript = fileURLToPath(new URL('../../excel-generation/scripts/fetch-cdn-image.ps1', import.meta.url));
 
+export async function imageSourceFiles(cwd, images) {
+  if (!images.length) return [];
+  try {
+    const root = await realpath(cwd);
+    return await Promise.all(images.map(async image => {
+      const file = resolve(cwd,image);
+      if (dirname(file)!==root || !(await lstat(file)).isFile() || await realpath(file)!==file)
+        throw Error('参考图必须是本次临时目录中的图片文件。');
+      return file;
+    }));
+  } catch (cause) {
+    throw Object.assign(Error('参考图文件不可用，请重新选择或上传。',{cause}),{code:'IMAGE_INPUT_INVALID',status:422});
+  }
+}
+
 function runBytes(command, args, input, maxBuffer, timeout) {
   return new Promise((resolve, reject) => {
     const child = execFile(command, args, {windowsHide:true, encoding:'buffer', maxBuffer, timeout}, (error, stdout, stderr) => {
@@ -160,6 +175,23 @@ export async function productAttachments({ownPhotos, ownPhoto, directory}, temp)
   return images;
 }
 
+
+export async function planeBoard(modes,temp,scene=false) {
+  const data = await runBytes(process.env.WORKBENCH_PYTHON || 'python',
+    ['-B','-X','utf8',pythonScript,scene?'scene-board':'plane-board'],Buffer.from(JSON.stringify(modes)),MAX_DECODED_PNG,30000);
+  const file = join(temp,scene?'scene-guide.png':'plane-guide.png');
+  await writeFile(file,data,{flag:'wx'});
+  return file;
+}
+
+export async function composeContactSheet(files, temp, name) {
+  const payload = Buffer.from(JSON.stringify({paths: files}), 'utf8');
+  const data = await runBytes(process.env.WORKBENCH_PYTHON || 'python', ['-B', '-X', 'utf8', pythonScript, 'contact-sheet'],
+    payload, MAX_DECODED_PNG, 30000);
+  const file = join(temp, name + '.png');
+  await writeFile(file, data, {flag:'wx'});
+  return file;
+}
 
 export async function readGeneratedPng({file, directory}) {
   const {data, metadata} = await localRaster(file, directory);

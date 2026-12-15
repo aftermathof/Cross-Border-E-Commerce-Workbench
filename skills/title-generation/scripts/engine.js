@@ -23,7 +23,7 @@ export function validateTitle(raw, category, facts, market, identifiers) {
   const text = oneLine(raw?.text);
   const zh = oneLine(raw?.zh);
   if (!text || !/[\p{Script=Han}]/u.test(zh) || countChars(text) < settings.minChars || countChars(text) > settings.maxChars || /[\p{Script=Han}]/u.test(text)) {
-    fail(400, '请填写目标语言标题和中文对照，目标语言标题须为 195–200 字符。');
+    fail(400, `请填写目标语言标题和中文对照，目标语言标题须为 ${settings.minChars}–${settings.maxChars} 字符。`);
   }
   if (/\b(?:cabo|fio|cable|cord[oó]n)\s+(?:(?:de|com|con)\s+)?\d+(?:[.,]\d+)?\s*(?:cm|mm|m)\b|\b(?:peso|pesa)\s+(?:(?:de|do produto|del producto|líquido|neto)\s+)*\d+(?:[.,]\d+)?\s*(?:kg|g)\b/iu.test(text)) {
     fail(400, '请将线长、自重移至五点描述，标题优先写买家需求。');

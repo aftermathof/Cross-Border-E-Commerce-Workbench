@@ -2,7 +2,9 @@
 import base64
 import hashlib
 import io
+import re
 from pathlib import Path
+from collections import Counter
 from typing import NamedTuple, Optional
 
 from openpyxl.drawing.image import Image as SheetImage
@@ -22,12 +24,12 @@ def image_category(category, index=None):
     if index == 1:
         return "主图"
     if index and category in ("主图", "主图与产品展示"):
-        return "产品展示"
+        return "产品对比" if index == 2 else "用户体验" if index in (7, 8) else "产品展示"
     category = LEGACY_CATEGORIES.get(category, category)
     if category in IMAGE_CATEGORIES:
         return category
     if index:
-        return "产品展示" if index <= 3 else "产品对比" if index <= 6 else "用户体验"
+        return "产品对比" if index == 2 else "用户体验" if index in (7, 8) else "产品展示"
     return ""
 
 
@@ -83,6 +85,18 @@ class StudioRow(NamedTuple):
     status: str
 
 
+PHOTO_ROLE_LABELS = {
+    "main_front": "主机正面",
+    "main_side": "主机侧面",
+    "main_top": "主机俯视",
+    "main_back": "主机背面",
+    "accessory_single": "关键配件",
+    "kit_overview": "全套清单",
+    "detail_macro": "局部细节",
+    "brand_logo": "独立Logo",
+}
+
+
 def studio_rows(studio):
     if not isinstance(studio, dict) or not isinstance(studio.get("slots", []), list):
         raise ValueError("生图资料须为带图片列表的对象。")
@@ -109,8 +123,13 @@ def studio_rows(studio):
             rows.append(StudioRow(index, category, None, draft, "提示词草稿"))
     rows.sort(key=lambda row: row.index)
     photos = studio.get("ownPhotos", [studio["ownPhoto"]] if studio.get("ownPhoto") else [])
+    photo_meta = studio.get("ownPhotoMeta") if isinstance(studio.get("ownPhotoMeta"), dict) else {}
     for index, photo in enumerate(photos, 1):
-        category = f"本品实拍 {index}" if len(photos) > 1 else "本品实拍"
+        base_label = f"本品实拍 {index}" if len(photos) > 1 else "本品实拍"
+        meta = photo_meta.get(photo)
+        role = meta.get("role") if isinstance(meta, dict) else meta if isinstance(meta, str) else ""
+        role_label = PHOTO_ROLE_LABELS.get(role, "")
+        category = f"{base_label} · {role_label}" if role_label else base_label
         rows.append(StudioRow(None, category, photo, "", "实拍"))
     for row in rows:
         if row.image:
@@ -118,12 +137,117 @@ def studio_rows(studio):
     return rows
 
 
+def reconcile_studio_sheet(book, state):
+    """Clear slots whose 生图 row the user deleted in Excel/WPS.
+
+    Only rows that were actually rendered last time can be deleted, so the last render is recorded in
+    ``studioSheetSnapshot``. Without it a slot that merely never made it into a snapshot-only save would
+    look deleted, and its preview would be wiped on the next read.
+    """
+    studio = state.get("imageStudio")
+    if not isinstance(studio, dict) or IMAGE_SHEET not in book:
+        return False
+    rendered = state.get("studioSheetSnapshot")
+    rendered_slots = rendered.get("slots") if isinstance(rendered, dict) else None
+    if not isinstance(rendered_slots, list):
+        return False
+    rendered_counts = Counter(int(idx) for idx in rendered_slots
+                              if isinstance(idx, int) or (isinstance(idx, str) and idx.isdigit()))
+    sheet = book[IMAGE_SHEET]
+    headers = [sheet.cell(1, c).value for c in range(1, 6)]
+    if headers != ["图号", "图片类别", "图片", "提示词", "状态"]:
+        return False
+
+    visible_slots = {}
+    visible_photos = []
+    for row in sheet.iter_rows(min_row=2, max_col=5, values_only=True):
+        if not any(v is not None and str(v).strip() != "" for v in row):
+            continue
+        idx_val, cat_val, _img_val, _prompt_val, status_val = row
+        status = str(status_val or "").strip()
+        cat = str(cat_val or "").strip()
+        if status == "实拍" or cat.startswith("本品实拍"):
+            visible_photos.append(cat)
+            continue
+        idx = None
+        if isinstance(idx_val, int):
+            idx = idx_val
+        elif isinstance(idx_val, float) and idx_val.is_integer():
+            idx = int(idx_val)
+        elif isinstance(idx_val, str) and idx_val.strip().isdigit():
+            idx = int(idx_val.strip())
+        if idx is not None:
+            visible_slots.setdefault(idx, []).append(status)
+
+    # A row is deleted only when it was rendered before and is gone from the sheet now.
+    changed = False
+    for slot in studio.get("slots", []):
+        idx = slot["index"]
+        visible = visible_slots.get(idx, [])
+        previous_count = rendered_counts[idx]
+        if len(visible) >= previous_count:
+            continue
+        # For a partial deletion, one remaining labelled row identifies the surviving version.
+        if visible and visible not in (["已确认"], ["预览"], ["提示词草稿"]):
+            continue
+        if "已确认" not in visible:
+            if slot.get("previewFile") == slot.get("confirmedFile"):
+                slot["previewFile"] = ""
+            slot.pop("confirmedFile", None)
+            slot.pop("confirmedPrompt", None)
+            slot.pop("confirmedPromptZh", None)
+            slot.pop("confirmedTopic", None)
+        if not visible or visible == ["已确认"]:
+            slot["previewFile"] = slot.get("confirmedFile", "")
+            slot["prompt"] = slot.get("confirmedPromptZh", slot.get("confirmedPrompt", ""))
+            slot.pop("promptZh", None)
+            slot["topic"] = slot.get("confirmedTopic", "")
+            slot["evidence"] = ""
+            slot["qa"] = None
+        changed = True
+
+    if studio.get("finished") and not any(slot.get("confirmedFile") for slot in studio.get("slots", [])):
+        studio["finished"] = False
+        changed = True
+
+    photos = list(studio.get("ownPhotos", [studio["ownPhoto"]] if studio.get("ownPhoto") else []))
+    if photos and rendered.get("photos") == len(photos) and len(visible_photos) < len(photos):
+        # Labels keep their original ordinals when a middle row is removed or moved.
+        positions = [re.fullmatch(r"本品实拍 (\d+)(?: · .+)?", label) for label in visible_photos]
+        if all(positions):
+            remaining = {int(match[1]) for match in positions}
+            if len(remaining) == len(visible_photos) and all(1 <= n <= len(photos) for n in remaining):
+                kept = [name for n, name in enumerate(photos, 1) if n in remaining]
+                studio["ownPhotos"] = kept
+                studio["ownPhoto"] = kept[0] if kept else None
+                meta = studio.get("ownPhotoMeta")
+                if isinstance(meta, dict):
+                    for name in set(photos) - set(kept):
+                        meta.pop(name, None)
+                for slot in studio.get("slots", []):
+                    if isinstance(slot.get("selectedOwnPhotos"), list):
+                        slot["selectedOwnPhotos"] = [name for name in slot["selectedOwnPhotos"] if name in kept]
+                changed = True
+
+    return changed
+
+
+def studio_surface(rows):
+    """Fingerprint of what the 生图 sheet shows, ignoring snapshot-only fields."""
+    return [list(row) for row in rows]
+
+
 def needs_image_migration(book,state):
     rows = studio_rows(state.get("imageStudio", {}))
     if IMAGE_SHEET not in book:
         return bool(rows)
-    return ([c.value for c in book[IMAGE_SHEET][1]] != ["图号", "图片类别", "图片", "提示词", "状态"] or
-            any(row.image and row.image not in state.get("embeddedStudioFiles", {}) for row in rows))
+    if [c.value for c in book[IMAGE_SHEET][1]] != ["图号", "图片类别", "图片", "提示词", "状态"]:
+        return True
+    # The sheet was rendered from exactly this state: nothing to rewrite, however the
+    # change was saved (a full render or a snapshot-only save of previews/classification).
+    if state.get("studioSurface") == studio_surface(rows):
+        return False
+    return any(row.image and row.image not in state.get("embeddedStudioFiles", {}) for row in rows)
 
 
 def legacy_bytes(workbook,name):
@@ -177,6 +301,12 @@ def render_studio(sheet, state, path, columns, supplied=None):
         if row.image:
             add_picture(sheet, originals[row.image], 3, row_index)
     state["embeddedStudioFiles"] = embedded
+    state["studioSurface"] = studio_surface(rows)
+    # Record what this render actually put on the sheet: only these rows can be deleted by hand.
+    state["studioSheetSnapshot"] = {
+        "slots": [row.index for row in rows if row.index is not None],
+        "photos": sum(1 for row in rows if row.image and row.index is None),
+    }
     sheet.auto_filter.ref = f"A1:E{len(rows) + 1}"
     style_sheet(sheet, widths={get_column_letter(i): width for i, (_, width) in enumerate(columns, 1)},
                 preserve_row_heights=True)

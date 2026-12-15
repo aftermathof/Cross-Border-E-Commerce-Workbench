@@ -29,29 +29,43 @@ export async function evidenceExcerpts(values, subject, ask, budget=6500) {
       for(let start=0;start<value.length;start+=4900) sections.push(value.slice(start,start+5000));
       return sections;
     });
-    const selected=[];
-    for(const packet of packBySize(pieces,s=>s.length,9500)) {
-      const result=await ask('为同场景比较摘取证据。资料可能来自报告、规格、要点或详情。按原顺序阅读本批全部段落，只保留能识别实际任务、购买需求、使用方式、部位、相关配置、限制或已证实差异的连续原句，优先保留关键数值、单位和前提。普通重复参数略过。返回 {"quotes":["原句"]}，最多 12 句，每句至多 180 字；无关则返回空数组。\n'+JSON.stringify({subject,sections:packet}));
+    const packets=packBySize(pieces,s=>s.length,9500);
+    const perPacket=await mapLimit(packets,4,async packet=>{
+      const result=await ask('为同场景比较摘取证据。资料可能来自报告、规格、要点或详情。按原顺序阅读本批全部段落，只保留能识别实际任务、购买需求、使用方式、部位、相关配置、限制或已证实差异的连续原句，优先保留关键数值、单位和前提。普通重复参数略过。返回 {"quotes":["原句"]}，最多 12 句，每句至多 180 字；无关则返回空数组。\n'+JSON.stringify({subject,sections:packet}),{tier:'fast'});
       if (!Array.isArray(result?.quotes)) throw Error('场景分析未返回原文摘句。');
+      const kept=[];
       let size=0;
       for (const quote of result.quotes.slice(0,12))
         if(typeof quote==='string' && quote.trim() && quote.length<=200 && size+quote.length<=Math.min(2200,budget) &&
            packet.some(section=>section.includes(quote))) {
-          selected.push(quote.trim());size+=quote.length;
+          kept.push(quote.trim());size+=quote.length;
         }
-    }
+      return kept;
+    });
+    const selected=perPacket.flat();
     extracts=[...new Set(selected)];
   }
   return extracts;
 }
 
 
+export async function mapLimit(items, limit, fn) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  await Promise.all(Array.from({length: Math.min(limit, items.length)}, async () => {
+    while (cursor < items.length) {
+      const i = cursor++;
+      results[i] = await fn(items[i], i);
+    }
+  }));
+  return results;
+}
+
 export async function factExcerpts(facts, subject, ask) {
-  const selected = [];
   const budget = Math.max(300, Math.floor(6500 / Math.max(1, facts.length)));
-  for (const fact of facts) {
+  const rows = await mapLimit(facts, 3, async fact => {
     const quotes = await evidenceExcerpts([fact.value], subject + ' · ' + fact.field, ask, budget);
-    if (quotes.length) selected.push({...fact, value:quotes.join('\n')});
-  }
-  return selected;
+    return quotes.length ? {...fact, value: quotes.join('\n')} : null;
+  });
+  return rows.filter(Boolean);
 }

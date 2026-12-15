@@ -217,6 +217,41 @@ assert [s.cell(i,5).value for i in (2,3,4)]==['已确认','预览','实拍']
 assert [(i.anchor._from.col,i.anchor._from.row) for i in s._images]==[(2,1),(2,2),(2,3)]`,p.file);
 });
 
+test('Excel 删除中间实拍和单个版本只移除对应原件，保留图位另一版', async t => {
+  const p = await book.createProject(await setup(t));
+  const names = ['one.png','two.png','three.png'];
+  const slot = index => ({index,category:'产品展示',selectedOwnPhotos:names,confirmedPrompt:'原稿',confirmedFile:'saved.png',prompt:'改稿',previewFile:'new.png'});
+  const studio = {ownPhoto:names[0],ownPhotos:names,ownPhotoMeta:{'two.png':{role:'brand_logo'}},slots:[slot(3),slot(4)]};
+  const pixels = JSON.parse(python(`import io,base64,json
+from PIL import Image
+data=[]
+for i in range(5):
+ b=io.BytesIO();Image.new("RGB",(2,2),(i,0,0)).save(b,"PNG");data.append(base64.b64encode(b.getvalue()).decode())
+print(json.dumps(data))`));
+  const originals = Object.fromEntries([...names,'saved.png','new.png'].map((name,i)=>[name,pixels[i]]));
+  await book.commitProject(p.file,{expectedRevision:p.revision,imageStudio:studio,studioImageData:originals});
+  python(`from openpyxl import load_workbook
+import sys
+w=load_workbook(sys.argv[1]); s=w['生图']
+for n in (7,4,3):
+ s._images=[p for p in s._images if p.anchor._from.row+1!=n]
+ s.delete_rows(n)
+w.save(sys.argv[1]); w.close()`,p.file);
+  const {imageStudio} = await book.readProject(p.file,{readOnly:true});
+  assert.deepEqual(imageStudio.ownPhotos,['one.png','three.png']);
+  assert.deepEqual(imageStudio.ownPhotoMeta,{});
+  const [accepted,preview] = imageStudio.slots;
+  assert.deepEqual(accepted.selectedOwnPhotos,imageStudio.ownPhotos);
+  assert.equal(accepted.confirmedFile,'saved.png');
+  assert.equal(accepted.previewFile,'saved.png');
+  assert.equal(accepted.prompt,'原稿');
+  assert.equal(preview.confirmedFile,undefined);
+  assert.equal(preview.previewFile,'new.png');
+  assert.equal(preview.prompt,'改稿');
+  assert.deepEqual((await book.readStudioImage(p.file,'three.png')).toString('base64'),originals['three.png']);
+  await assert.rejects(book.readStudioImage(p.file,'two.png'),{code:'IMAGE_NOT_FOUND'});
+});
+
 test('升级已有内嵌图片的项目：各版图片和草稿保留其中文提示词，卖点排序读回底稿', async t => {
   const p = await book.createProject(await setup(t));
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADElEQVR4nGP8zwACAAYIAQFazwZIAAAAAElFTkSuQmCC','base64');

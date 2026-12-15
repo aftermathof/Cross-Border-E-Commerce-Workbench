@@ -12,4 +12,4 @@
 
 朗读初稿。如果逗号两边可以随意换位，说明它还像一张参数表。把最重要的属性写回主名词，例如把品名和自动调平合成 `nível a laser autonivelante`，把方向写回投线方式。套装确实构成购买区别时，可另起一组写 `kit com…` 或 `acompanha…`，让读者一眼分清机器的主要能力和下单随附的物件。按实际材料选用这种结构。
 
-逐项找出参数、功能和场景的本品依据。最后按发布文本核对 195–200 字符，并将每个词组释义与原文位置、整句中文对照核对。[商品页写作参考](https://github.com/heqiangdiao-wq/AI-Cross-Border-Ecommerce-Agent-Toolkit/tree/main/Agents/03_Listing_Creative_Agent)
+逐项找出参数、功能和场景的本品依据。最后按发布文本核对 170–200 字符，并将每个词组释义与原文位置、整句中文对照核对。[商品页写作参考](https://github.com/heqiangdiao-wq/AI-Cross-Border-Ecommerce-Agent-Toolkit/tree/main/Agents/03_Listing_Creative_Agent)

@@ -6,7 +6,6 @@ import {join} from 'node:path';
 import {keywordSynonymGroups,deduplicateKeywordChanges} from '../skills/keyword-research/scripts/synonyms.js';
 import {extractKeywords} from '../skills/keyword-research/scripts/terms.js';
 import {createProject,commitProject,readProject} from '../lib/project-workbook.js';
-import {validateStoredCopy} from '../skills/wo-mercado-workbench/scripts/stored-copy.js';
 import {execute} from '../skills/wo-mercado-workbench/scripts/run.js';
 
 const project={market:'mx',name:'吹风机',localName:'Secadoras de cabello'};
@@ -143,7 +142,4 @@ test('勾选本批已有词直接生成标题，历史缺少分层及新确认�
   const title=saved.sheets.标题.find(row=>row.id==='current');
   assert.equal(title.text,text);
   assert.equal(saved.sheets.关键词.find(row=>row.id==='unused').active,false);
-  assert.doesNotThrow(()=>validateStoredCopy(saved,'title',title));
-  assert.doesNotThrow(()=>validateStoredCopy(saved,'title',{...title,
-    text:title.text.replace('projeção de linhas','autonivelamento   ').trim(),zh:title.zh.replace('全向投线','自动调平')}));
 });

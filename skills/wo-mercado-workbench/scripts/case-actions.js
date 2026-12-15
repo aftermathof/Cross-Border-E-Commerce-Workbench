@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { reviewStages, receiptIssues, hasMethod } from '../../../public/js/review-receipt.js';
 import { caseSectionForStage, referencePoints, selectCases } from '../../../lib/case-library.js';
 import { productIdentity } from '../../../lib/library-research.js';
-import { validateStoredCopy } from './stored-copy.js';
 import { archiveCompetitor, competitorReferences } from '../../../lib/competitor-archive.js';
 import { reviewOwnListing } from '../../case-library/scripts/category-review.js';
 
@@ -35,7 +34,7 @@ function latestListing(book, stage) {
   if (!entries.every(([k]) => book.stages[k]?.status === 'confirmed' && current[k]?.text)) return null;
   const copies = {};
   for (const [key] of entries) {
-    const {text} = validateStoredCopy(book,key,current[key]);
+    const {text} = current[key];
     if (key === 'points') copies.bullets = lines(text);
     else copies[key] = text;
   }
@@ -73,7 +72,7 @@ export async function runCaseWorkflow(action, data, {book, save, cases, ask, onA
     return matching;
   }
 
-  async function syncMethod(row, snapshot) {
+  async function syncMethod(row, snapshot, deferSave = false) {
     const {id,caseId,version,stage,changes,suggestions,gaps,historyStatus,url} = row;
     const method = {id,projectId:book.id,caseId,version,stage,changes,suggestions,gaps,historyStatus,url,
       archiveRevision:snapshot.projectRevision};
@@ -82,6 +81,7 @@ export async function runCaseWorkflow(action, data, {book, save, cases, ask, onA
     if (!hasContent && !row.methodStored && !row.emptyMethodCleanup) return row;
     await cases(hasContent ? 'methodUpsert' : 'methodPruneEmpty', {...current,method});
     const synced = {...row,methodStored:hasContent,emptyMethodCleanup:false};
+    if (deferSave) return synced;
     const saved = await save({append:{本品复盘:[synced]}});
     must(!saved?.pendingChanges, '项目有待确认的修改，请确认后重试同步复盘记录。');
     return synced;
@@ -90,32 +90,57 @@ export async function runCaseWorkflow(action, data, {book, save, cases, ask, onA
   async function reviewReceipt(activeBook, record, targets) {
     const issues = receiptIssues(record, activeBook.sheets.本品复盘);
     const review = [];
+    const pendingRows = [];
     let snapshot;
-    for (const stage of targets) {
-      issues.delete(stage);
-      const label = reviewStages[stage];
-      try {
-        snapshot ??= await archivedSnapshot(record);
-        const [row] = await reviewOwnListing({book:activeBook,snapshot,ask,requestedStage:stage,
-          save:row => save({append:{本品复盘:[row]}})});
+    try {
+      snapshot = await archivedSnapshot(record);
+    } catch (error) {
+      for (const stage of targets) {
+        issues.set(stage, reviewStages[stage] + '复盘失败：' + error.message);
+      }
+    }
+    if (snapshot) {
+      const stageResults = await Promise.all(targets.map(async stage => {
+        issues.delete(stage);
+        const label = reviewStages[stage];
+        try {
+          let dirty = false;
+          const [row] = await reviewOwnListing({book:activeBook,snapshot,ask,requestedStage:stage,save:async()=>{dirty=true; return null;}});
+          return {stage,label,row,dirty};
+        } catch (error) {
+          return {stage,label,error};
+        }
+      }));
+      for (const {stage,label,row,dirty,error} of stageResults) {
+        if (error) {
+          issues.set(stage,label + '复盘失败：' + error.message);
+          continue;
+        }
         if (row.status === 'failed') {
           issues.set(stage,label + '复盘失败：' + row.error);
           review.push(row);
+          if (dirty) pendingRows.push(row);
         } else {
-          try { review.push(await syncMethod(row,snapshot)); }
-          catch (error) {
-            issues.set(stage,label + '复盘结果写入品类库失败：' + error.message);
+          try {
+            const synced = await syncMethod(row, snapshot, true);
+            review.push(synced);
+            if (dirty || synced !== row) pendingRows.push(synced);
+          } catch (syncError) {
+            issues.set(stage,label + '复盘结果写入品类库失败：' + syncError.message);
             review.push(row);
+            if (dirty) pendingRows.push(row);
           }
         }
-      } catch (error) {
-        issues.set(stage,label + '复盘失败：' + error.message);
       }
     }
     if ((record.stage ? [record.stage] : Object.keys(reviewStages)).every(stage => targets.includes(stage))) issues.delete('own');
     const reviewFailures = [...issues.values()];
-    if (JSON.stringify(record.reviewFailures || []) !== JSON.stringify(reviewFailures)) {
-      const saved = await save({append:{案例引用:[{...record,reviewFailures}]}});
+    const append = {};
+    if (pendingRows.length) append.本品复盘 = pendingRows;
+    if (JSON.stringify(record.reviewFailures || []) !== JSON.stringify(reviewFailures))
+      append.案例引用 = [{...record,reviewFailures}];
+    if (Object.keys(append).length) {
+      const saved = await save({append});
       must(!saved?.pendingChanges, '保存复盘状态失败：项目条件有待确认。');
     }
     return {review,reviewFailures};

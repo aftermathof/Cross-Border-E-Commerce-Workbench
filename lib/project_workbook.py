@@ -28,7 +28,7 @@ from openpyxl.styles import Font
 from openpyxl.utils.exceptions import IllegalCharacterError, InvalidFileException
 import project_views
 from competitor_images import deduplicate_media
-from workbook_images import IMAGE_SHEET, studio_bytes, studio_rows, legacy_image_directory, needs_image_migration, migrate_studio_categories
+from workbook_images import IMAGE_SHEET, studio_bytes, studio_rows, legacy_image_directory, needs_image_migration, migrate_studio_categories, reconcile_studio_sheet
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -676,6 +676,9 @@ def reconciliation(wb, state):
             changes.append((f"{sheet}:行顺序",[r["id"] for r in previous],[r["id"] for r in rows]))
         state["sheets"][sheet] = rows
         touched.add(sheet)
+    if reconcile_studio_sheet(wb, state):
+        changes.append((IMAGE_SHEET, "外部 Excel 同步", "已同步生图表行变更"))
+        touched.add(IMAGE_SHEET)
     if changes:
         mark_review(state,changes,title_only="title" in edited_copy)
         for key in edited_copy:
@@ -1054,6 +1057,12 @@ def run(action, req):
             touched = reconciliation(wb,state)
             deduplicated = project_views.retire_duplicate_comparisons(state)
             if read_only:
+                if touched == {IMAGE_SHEET, HISTORY} and not state["pendingChanges"] and not path.with_name("~$"+path.name).exists():
+                    try:
+                        save(path, wb, state, old_hash, touched)
+                        touched = set()
+                    except PermissionError:
+                        pass
                 return public(path,state,bool(touched))
             if migrate_studio_categories(state.get("imageStudio", {})):
                 touched.add(IMAGE_SHEET)
@@ -1109,17 +1118,15 @@ def run(action, req):
                 validate_revision(state,req)
                 previous_studio = state.get("imageStudio", {})
                 previous_stages = deepcopy(state["stages"])
+                previous_rows = studio_rows(previous_studio)
                 changed = apply_commit(state,req)
                 if batch:
                     state["batches"][batch] = digest
-                # Other studio operations (drafts, previews, confirmations) also
-                # change the visible 生图 sheet and must use the regular renderer.
-                choices_only = (changed == {IMAGE_SHEET,HISTORY}
-                    and set(req) <= {"file","expectedRevision","source","imageStudio"}
-                    and state["stages"] == previous_stages
-                    and {k:v for k,v in previous_studio.items() if k!="referenceChoices"} ==
-                        {k:v for k,v in state["imageStudio"].items() if k!="referenceChoices"})
-                if choices_only:
+                # Anything that leaves the visible 生图 sheet row-for-row identical (reference
+                # classification, photo roles, per-slot reference picks) lives only in the signed
+                # snapshot. Rewriting a 29 MB workbook for that costs ~10 s per click.
+                surface_same = previous_rows == studio_rows(state.get("imageStudio", {}))
+                if surface_same and changed <= {IMAGE_SHEET, HISTORY} and state["stages"] == previous_stages:
                     save_snapshot_only(path,raw,state,old_hash)
                 elif changed:
                     save(path,wb,state,old_hash,changed,req.get("studioImageData"))

@@ -1,6 +1,6 @@
 ---
 name: social-scenes
-description: 美客多工作台第二步做 VOC 场景研究时，结合竞品和买家评论拟检索方向，从 X、Reddit、TikTok 原帖提取实际任务、购买取舍和差异化用法，保存可回查的原话。
+description: 工作台调研买家场景时，从本批竞品和评价形成检索方向，在 X、Reddit、TikTok 原帖中核实任务、条件和购买取舍并记录来源。
 ---
 
 # 从社媒原帖研究商品使用场景

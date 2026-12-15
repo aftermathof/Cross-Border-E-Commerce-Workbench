@@ -1,6 +1,6 @@
 ---
 name: wo-lanjing-scrab
-description: 在已登录 Ego Lite 的蓝鲸普通商品页面应用项目筛选，通过紫鸟 CLI 在对应市场的美客多买家页核价后，回到蓝鲸按已核实的商品 ID 原生导出，返回项目 Excel 批次。
+description: 工作台通过蓝鲸补采竞品时，在 Ego Lite 筛选候选，用紫鸟核对目标市场官网价格，按已核实商品 ID 导出并保存批次断点。
 ---
 
 # 蓝鲸普通商品采集

@@ -78,6 +78,6 @@ export async function reviewModifiers(items,facts,ask) {
   const result=await ask('独立核对当地词组新增含义。逐项判断 fragment 中每个属性、强度、适用对象和条件，'+
     '是否都由该项所列本品事实直接支持。不要使用词组自己的释义或生成理由作为证据。否定、仅有相近功能、材质推测、'+
     '竞品和提问均不足。仅对全部得到支持者返回 {supported:[{term,fragment,quotes:[{factKey,quote}]}]}。'+
-    'quote 逐字引用足以证明属性的完整原句。\n'+JSON.stringify(pending));
+    'quote 逐字引用足以证明属性的完整原句。\n'+JSON.stringify(pending), { tier: 'fast' });
   return new Map((Array.isArray(result?.supported)?result.supported:[]).filter(r=>r && typeof r.term==='string').map(r=>[r.term,r]));
 }

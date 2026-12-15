@@ -1,9 +1,15 @@
 ---
 name: eli5
-description: Explain a topic the way you would to a five-year-old, using a fixed template — the one-liner, one carried analogy, what really happens, why it is like that — with everyday words only and no technical terms anywhere in the explanation, then a closing list of named sub-topics in real terminology to go deeper on. Use when the user types /eli5 <topic>, or asks to have something explained simply, from scratch, like they are new to it.
+description: 用户要求用通俗语言解释概念或调用 /eli5 时，用日常例子说明原理。工作台商品文案只采用其中的直白表达原则。
 ---
 
 # ELI5
+
+## 工作台买家文案
+
+在工作台生成买家文案时，读者要能据此说出能完成什么。把部件的名字写到实际操作和可见结果；已知参数写回对应部件。只描述已知能力，省去行业标配和内部核对话术。商品详情采用详情栏目的篇幅和语气，写全品牌、型号及配件，可用自然感叹句表达使用体验。原始引文与内部分析仍按其本来用途保留。 遵循当前栏目的字段和语言要求。
+
+## 独立概念解释
 
 Explain `<topic>` in plain language, then offer the real thing.
 
@@ -153,5 +159,3 @@ the most damaging, because the steps are the part the reader follows.
 
 Then check the analogy is the same one all the way through, and that no
 technical word slipped into the four sections.
-
-在工作台生成买家文案时，读者要能据此说出能完成什么。把部件的名字写到实际操作和可见结果；已知参数写回对应部件。只描述已知能力，省去行业标配和内部核对话术。商品详情采用详情栏目的篇幅和语气，写全品牌、型号及配件，可用自然感叹句表达使用体验。原始引文与内部分析仍按其本来用途保留。

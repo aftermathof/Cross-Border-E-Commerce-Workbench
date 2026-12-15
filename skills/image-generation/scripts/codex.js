@@ -2,21 +2,55 @@ import { execFile } from 'node:child_process';
 import { readdir, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { imageSourceFiles } from './media.js';
+import { workbenchCodexModel } from '../../../lib/codex-model.js';
 
 function cleanMessage(value) {
   return String(value || '').replace(/Bearer\s+\S+|sk-[A-Za-z0-9_-]{12,}/giu, '***').slice(0, 500);
 }
 
+function codexGenerateHeader({images = [], productCount, designRefCount = 0, limitedViewpoints = false, packedOwn = false, secondaryRefFocus = ''}) {
+  const count = Number.isInteger(productCount) ? productCount : Math.max(0, images.length - designRefCount);
+  const lines = [
+    'Call the native image_generation tool exactly once. Report tool errors.'
+  ];
+  if (count > 0) {
+    lines.push(
+      `Images 1..${count} are PRODUCT IDENTITY REFERENCES only. Preserve the product's exact industrial design, colors, materials, buttons, and proportions, but NEVER copy-paste or lock onto the uploaded photo's flat angle or scale—re-photograph it freshly in the new 3D camera space specified below.`
+    );
+    if (packedOwn) lines.push('Image 1 is a contact sheet of the selected product photos. Use its visible angles and accessories as evidence. Do not copy its grid.');
+    if (limitedViewpoints || (count === 1 && !packedOwn)) {
+      lines.push(
+        'Limited-view 3D inference (direct pass-through): infer unseen or oblique product surfaces faithfully from visible design language, thickness, materials, and symmetry without inventing contradictory parts.'
+      );
+    }
+  }
+  if (designRefCount > 0) {
+    const primary = count + 1;
+    const focus = typeof secondaryRefFocus === 'string' ? secondaryRefFocus.trim() : '';
+    const secondary = designRefCount > 1
+      ? focus
+        ? ` Image ${primary + 1} is a SECONDARY DESIGN REFERENCE — borrow ONLY (${focus}).`
+        : ` Image ${primary + 1} is a SECONDARY DESIGN REFERENCE for subtle detail/typography accents only.`
+      : '';
+    lines.push(
+      `Image ${primary} is the CAREFULLY SELECTED PRIMARY DESIGN & LAYOUT REFERENCE. Borrow composition, lighting, and typography where consistent with the execution prompt.${secondary} Follow the execution prompt for people, clothing, location, props, action, result, camera, and exact localized copy. Use product photos for product identity.`
+    );
+  }
+  return lines.join('\n');
+}
+
 // The exec client saves native images under its new thread id, even with a read-only sandbox.
 // Images are attached by the client before inference. The model needs no file or shell access.
-export async function runCodex({cwd, prompt, images = [], schema, generate = false}) {
-  const args = ['exec', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules',
+export async function runCodex({cwd, prompt, images = [], schema, generate = false, productCount, designRefCount = 0, limitedViewpoints = false, packedOwn = false, secondaryRefFocus = ''}) {
+  const files = await imageSourceFiles(cwd,images);
+  const args = ['exec', '--model', workbenchCodexModel, '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules',
     '-s', 'read-only', '--disable', 'shell_tool', '--disable', 'apps', '--disable', 'plugins',
     '--disable', 'hooks', '--disable', 'multi_agent', '--disable', 'view_image',
     '-c', 'web_search="disabled"', '-c', 'project_doc_max_bytes=0', '-c', 'model_reasoning_effort="medium"',
     generate ? '--enable' : '--disable', 'image_generation', '--json'];
   if (schema) args.push('--output-schema', schema);
-  for (const image of images) args.push('--image', image);
+  for (const image of files) args.push('--image', image);
   args.push('-');
   const timeout = generate ? 900000 : 420000;
 
@@ -51,7 +85,7 @@ export async function runCodex({cwd, prompt, images = [], schema, generate = fal
       });
     child.stdin.on('error', () => {});
     child.stdin.end(generate
-      ? 'Call the native image_generation tool exactly once and use any attached product photo as its visual reference. Report tool errors.\n' + prompt
+      ? codexGenerateHeader({images, productCount, designRefCount, limitedViewpoints, packedOwn, secondaryRefFocus}) + '\n' + prompt
       : prompt);
   });
 }

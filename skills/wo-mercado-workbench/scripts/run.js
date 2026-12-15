@@ -6,7 +6,7 @@ import { translationListings } from '../../../public/js/listing-translation.js';
 import { rejectedBlueIds } from '../../../public/js/blue-selection.js';
 import { keywordCandidateChecked, keywordRepresentatives, reviewedKeyword } from '../../../public/js/keyword-number.js';
 import { normalizeMarketingKeyword } from '../../../public/js/keyword-marketing.js';
-import { identifierTerms, keywordHasIdentifier, assertNoListingIdentifiers } from '../../../public/js/listing-identifiers.js';
+import { identifierTerms, keywordHasIdentifier } from '../../../public/js/listing-identifiers.js';
 import { access, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -36,7 +36,6 @@ import { listingNumberGuide } from '../../../lib/listing-numbers.js';
 import { reviewEvidenceRows, usableComparisons, usableReviewThemes } from '../../review-analysis/scripts/passages.js';
 import { listingTitle, peerSections } from '../../competitor-analysis/scripts/listing-passages.js';
 import { sceneComparisons, writingInput } from './writing-input.js';
-import { validateStoredCopy } from './stored-copy.js';
 import { listingFacts, userSpecifications } from '../../../lib/listing-specifications.js';
 import { sellingProductFacts, bindManualSellingEvidence, confirmSellingCandidates, prepareSellingCandidates, selectedSellingCandidates, sellingConfirmationFacts } from '../../selling-point-candidates/scripts/extract.js';
 import { parseFile } from '../../input-document/scripts/parser.js';
@@ -130,12 +129,12 @@ async function executeWithPages(req, dir, services, pages) {
       prompt +
         '\n来源规则：蓝鲸属于参考数据。同一商品、规格和统计口径与购物官网冲突时采用官网当前可核实的值。保留来源和差异，官网未披露的蓝鲸数值注明参考。金额统一称为“价格”，以当前规格实际应付金额为准，保留币种和付款条件。划线原价与单期分期金额不能作为价格。',
       {...options, onProvider:provider => { lastProvider = provider; },
-        onFallback:() => progress('Antigravity 额度不足，正在使用本机 Codex 继续当前任务')}
+        onFallback:() => progress('正在使用本机 Codex 继续当前任务')}
     );
-  const askDetailed = prompt => ask(prompt, {timeoutMs:480000});
-  const bindManual = candidates=>bindManualSellingEvidence(candidates,sellingProductFacts(b),async (prompt,label)=>{
+  const askDetailed = (prompt, options) => ask(prompt, {timeoutMs:480000, ...options});
+  const bindManual = candidates=>bindManualSellingEvidence(candidates,sellingProductFacts(b),async (prompt,label,options)=>{
     await progress(label || '正在核对本品原文');
-    return askDetailed(prompt);
+    return askDetailed(prompt, options);
   },b.project.market);
   const collect = services.collect || (request => collectBatch(request, {pages,ask})),
     cases = services.cases || runCaseAction;
@@ -236,10 +235,10 @@ async function executeWithPages(req, dir, services, pages) {
   }
   async function ensureSellingCandidates({ markDraft = false, force = false } = {}) {
     await progress('正在核对候选卖点的本品资料和竞品证据');
-    const result = await prepareSellingCandidates(b, async (prompt, label = '正在提取候选卖点') => {
+    const result = await prepareSellingCandidates(b, async (prompt, label = '正在提取候选卖点', options = {}) => {
       await progress(label);
       try {
-        return await ask(prompt, { timeoutMs: 480000, reasoningEffort: 'high' });
+        return await ask(prompt, { timeoutMs: 480000, ...options });
       } catch (error) {
         if (error.code === 'CODEX_TIMEOUT') {
           throw Object.assign(new Error('候选卖点提取等待 Codex 超过 8 分钟。已保存的调研资料可直接用于重试。'), {
@@ -614,12 +613,15 @@ async function executeWithPages(req, dir, services, pages) {
           }))
         }
       });
-    const missingTranslations = await translateCurrentListings();
+    const needSocial = b.project.socialSceneResearch?.batch!==b.project.batch;
+    const [missingTranslations, socialResearch] = await Promise.all([
+      translateCurrentListings(),
+      needSocial ? (services.collectSocialScenes || collectSocialScenes)(b,{ask,progress}) : Promise.resolve(null)
+    ]);
     if (currentRows(b,'采集进度').some(row=>!row.kind && row.supplement))
       required(!missingTranslations,'部分竞品原文仍待翻译。请在第二步点击「继续调研」，从已保存的译文继续。');
-    if (b.project.socialSceneResearch?.batch!==b.project.batch) {
-      const research = await (services.collectSocialScenes || collectSocialScenes)(b,{ask,progress});
-      await save({project:{socialSceneResearch:{...research,batch:b.project.batch}}});
+    if (socialResearch) {
+      await save({project:{socialSceneResearch:{...socialResearch,batch:b.project.batch}}});
       required(!b.pendingChanges,'采集条件已更改，请先确认新条件。');
     }
     await progress('正在从竞品和买家原话识别场景，比较影响使用的参数');
@@ -639,7 +641,7 @@ async function executeWithPages(req, dir, services, pages) {
     await progress('正在合并各场景中影响选购和使用的缺失参数');
     const {analysis,selected:missing,retired:retiredQuestions} = await supplierShortlist(b,audit.analysis,b.project.socialSceneResearch,{ask:askDetailed,candidates:audit.missing});
     await progress('正在核对竞品和社媒中重复的使用场景');
-    const sceneTaskGroups = await refreshSceneGroups(b,analysis,askDetailed,progress);
+    const sceneTaskGroups = await refreshSceneGroups(b,analysis,(p,o)=>askDetailed(p,{tier:'fast',...o}),progress);
     await save({
       append: {
         本品资料: [...retiredQuestions,...missing.map(row=>({...row,superseded:false}))],
@@ -686,16 +688,8 @@ async function executeWithPages(req, dir, services, pages) {
     required(stages.includes(s) && (b.stages[s] || (s === 'selling' && b.stages.title?.status === 'confirmed')), '当前步骤尚未生成。');
     await progress(s === 'keywords' ? '正在读取勾选的关键词' : '正在确认' + stageLabels[s]);
     const fields = { stages: { [s]: { ...(b.stages[s] || {}), status: 'confirmed' } } };
-    if (!['keywords', 'selling'].includes(s)) {
-      const draft = current(b,s);
-      required(draft?.text, '缺少有效文案。');
-      const copy = validateStoredCopy(b,s,draft);
-      if (s === 'points' && Array.isArray(draft.points) &&
-        (draft.points.length !== copy.points.length || copy.points.some((p,i)=>
-          p.text !== draft.points[i]?.text || p.zh !== draft.points[i]?.zh))) {
-        fields.append = {五点:[{id:'current',points:copy.points,version:randomUUID()}]};
-      }
-    }
+    if (['title','points','description'].includes(s))
+      required(nonempty(current(b,s)?.text), '当前没有可确认的文案。');
     if (s === 'keywords') {
       const identifiers=identifierTerms(b);
       const previous = currentRows(b, '关键词').filter(x=>nonempty(x.term));
@@ -705,10 +699,6 @@ async function executeWithPages(req, dir, services, pages) {
       const requested = selectedTerms.filter(nonempty).map(x=>x.trim());
       const refused = requested.find(term=>keywordHasIdentifier(previous.find(r=>r.term===term) || {term},identifiers));
       required(!refused,'关键词不得使用品牌或型号「'+refused+'」。');
-      if (!data.generateTitle && b.stages.title?.status==='confirmed') {
-        const savedTitle = current(b,'title');
-        assertNoListingIdentifiers([savedTitle?.text,savedTitle?.zh],identifiers,'沿用的标题');
-      }
       const forms = keywordRepresentatives([...existing.map(row=>row.term),...requested],b.project.market);
       const selected = new Set(requested.map(term=>forms.get(term)));
       required(selected.size, '请保留至少一个关键词。');
@@ -918,7 +908,7 @@ async function executeWithPages(req, dir, services, pages) {
       inputs;
     for (let attempt = 0; attempt < 3; attempt++) {
       await progress((attempt ? '正在按校验结果修订' : '正在生成') + stageLabels[s]);
-      const r = await ask(prompt + correction);
+      const r = await ask(prompt + correction, { buyerCopy: true });
       try {
         await progress('正在校验' + stageLabels[s]);
         output = validator.evaluate(r, material, {fromConfirmedKeywords:generateFromKeywords});
@@ -969,8 +959,11 @@ async function executeWithPages(req, dir, services, pages) {
         else if (s === 'description') inputs.push('五点:current');
         break;
       } catch (e) {
-        if (attempt === 2) throw e;
-        correction = '\n上版草稿 ' + JSON.stringify(r) + '\n请修正以下问题后返回完整 JSON：' + e.message;
+        if (attempt === 2) {
+          const confirmed = chainedStage ? stageLabels[prior] + '已确认。' : '';
+          throw new Error(confirmed + stageLabels[s] + '暂未生成，请重试。', {cause:e});
+        }
+        correction = '\n上版草稿 ' + JSON.stringify(r) + '\n请修正以下问题后返回完整 JSON。无法用已确认资料写清的数值，省去该数值并保留有依据的用法。\n' + e.message;
       }
     }
     const version = randomUUID();

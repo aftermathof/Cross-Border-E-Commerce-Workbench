@@ -50,12 +50,12 @@ export async function analyzeReviews(source,batch,ask,{checkpoints=[],saveBatche
   const {byProduct,batches}=await planReviewBatches(source,batch,checkpoints);
   const themes=new Map();
   async function readGroup({refs,prompt,signature,previous,empty},index) {
-    let result=previous ? {themes:previous.themes} : empty ? {themes:[]} : await ask(prompt);
+    let result=previous ? {themes:previous.themes} : empty ? {themes:[]} : await ask(prompt, {tier:'fast'});
     ensure(Array.isArray(result?.themes),'返回数据缺少 themes。');
     const chineseTopics=reply=>Array.isArray(reply?.themes) && reply.themes.every(t=>
       /\p{Script=Han}/u.test(t?.finding) && (/\p{Script=Han}/u.test(t.theme) || /^[A-Z\d][A-Z\d +/.\-]{0,15}$/u.test(t.theme)));
     if (!chineseTopics(result)) {
-      result=await ask('整理买家评论时，主题和结论必须用中文，原句照录。请重写本批。\n'+prompt);
+      result=await ask('整理买家评论时，主题和结论必须用中文，原句照录。请重写本批。\n'+prompt, {tier:'fast'});
       ensure(chineseTopics(result),'主题及结论须用中文，引用保留买家原文。');
     }
     const topics=result.themes.flatMap(t=>{
@@ -75,10 +75,11 @@ export async function analyzeReviews(source,batch,ask,{checkpoints=[],saveBatche
       page:index+1,signature,themes:topics
     }};
   }
-  for (let start=0; start<batches.length; start+=2) {
-    const pair=batches.slice(start,start+2);
-    await progress?.('正在整理买家评论，第 '+(start+1)+(pair.length>1?'–'+(start+2):'')+' 批，共 '+batches.length+' 批');
-    const results=await Promise.allSettled(pair.map((group,i)=>readGroup(group,start+i)));
+  const reviewConcurrency = 5;
+  for (let start=0; start<batches.length; start+=reviewConcurrency) {
+    const group=batches.slice(start,start+reviewConcurrency);
+    await progress?.('正在并发整理买家评论，第 '+(start+1)+(group.length>1?'–'+(start+group.length):'')+' 批，共 '+batches.length+' 批');
+    const results=await Promise.allSettled(group.map((item,i)=>readGroup(item,start+i)));
     const completed=results.filter(r=>r.status==='fulfilled').map(r=>r.value);
     const fresh=completed.map(r=>r.checkpoint).filter(Boolean);
     if (fresh.length) await saveBatches?.(fresh);

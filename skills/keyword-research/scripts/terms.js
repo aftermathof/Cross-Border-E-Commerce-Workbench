@@ -1,5 +1,5 @@
 import { evidenceLocale, listingNumberGuide, sourceNumber, validateListingNumbers } from '../../../lib/listing-numbers.js';
-import { factExcerpts, packBySize } from '../../competitor-analysis/scripts/evidence-packets.js';
+import { factExcerpts, mapLimit, packBySize } from '../../competitor-analysis/scripts/evidence-packets.js';
 import { reviewPassages } from '../../review-analysis/scripts/passages.js';
 import { keywordRepresentatives, reviewedKeyword, canUseInListing } from '../../../public/js/keyword-number.js';
 import { isMarketingModifier, normalizeMarketingKeyword } from '../../../public/js/keyword-marketing.js';
@@ -133,8 +133,8 @@ export function keywordInputs(project, facts, evidence) {
     ({key:'F'+(i+1),id,field,value,source,userValueRevisions,numberLocale,locale,supplierQuestion}))};
 }
 
-async function keywordPrompt(task,input) {
-  const guidance = await Promise.all(['references/decision-guide.md','templates/example.tsv'].map(path =>
+async function keywordPrompt(task, input, guidance) {
+  guidance ??= await Promise.all(['references/decision-guide.md','templates/example.tsv'].map(path =>
     readFile(new URL('../'+path,import.meta.url),'utf8')));
   return [task,format,listingNumberGuide(input.market),...guidance,
     '候选词和中文释义一律排除品牌名、系列名和型号代码。根据来源识别未列入 identifiers 的品牌和型号，保留通用品类、接口、技术标准及量值。',JSON.stringify(input)].join('\n');
@@ -173,32 +173,57 @@ export async function extractKeywords(project, facts, evidence, ask, {reviewWith
     try { return await reviewModifiers(Array.isArray(response?.terms)?response.terms:[],input.facts,ask); }
     catch { return new Map(); }
   };
-  for (const [i,sources] of batches.entries()) {
+  const guidance = await Promise.all(['references/decision-guide.md','templates/example.tsv'].map(path =>
+    readFile(new URL('../'+path,import.meta.url),'utf8')));
+  const batchReports = await mapLimit(batches, 3, async sources => {
     const evidence = {...input,sources};
+    const localReport = {rows:new Map(),errors:[]};
     const prompt = await keywordPrompt(task,{
       ...evidence,
       sources:sources.map(({key,label,excerpts,site,local})=>({key,label,excerpts,site,local})),
       facts:factsForPrompt.map(({key,field,value,supplierQuestion})=>({key,field,value,supplierQuestion})),
-      retained:[...report.rows.values()].map(row=>row.term)
-    });
+      retained:[]
+    }, guidance);
     const response = await ask(prompt);
-    report.errors = [];
-    inspectTerms(response,evidence,report,await review(response));
-    const accepted = [...report.rows.values()].filter(row=>row.active);
-    const gaps = [];
-    if (i === batches.length - 1 && input.facts.length && !accepted.some(canUseInListing))
-      gaps.push('缺少适合标题的本品核心品名');
-    if (i === batches.length - 1 && input.facts.length >= 3 && !accepted.some(row=>['属性','功能','场景','问题'].includes(row.layer)))
-      gaps.push('只补与确认事实及实际使用场景相关的意图');
-    if (!report.errors.length && !gaps.length && report.rows.size) continue;
-    const correction='\n仅修复下列无效词或补所列缺口，返回新增或修复的 terms。已通过的词无须重新生成。没有依据可返回空数组。\n'+
-      JSON.stringify({无效词:report.errors,缺口:gaps,已保留:[...report.rows.values()].map(row=>row.term)});
+    inspectTerms(response,evidence,localReport,await review(response));
+    if (localReport.errors.length || !localReport.rows.size) {
+      const correction='\n仅修复下列无效词或补所列缺口，返回新增或修复的 terms。已通过的词无须重新生成。没有依据可返回空数组。\n'+
+        JSON.stringify({无效词:localReport.errors,缺口:[],已保留:[...localReport.rows.values()].map(row=>row.term)});
+      let repaired;
+      try { repaired = await ask(prompt+correction, { tier: 'fast' }); }
+      catch (error) {
+        if (!localReport.rows.size && input.facts.length) throw error;
+      }
+      if (repaired) inspectTerms(repaired,evidence,localReport,await review(repaired));
+    }
+    return {evidence,prompt,localReport};
+  });
+  for (const {localReport} of batchReports) {
+    report.errors.push(...localReport.errors);
+    for (const [k, row] of localReport.rows) {
+      if (!report.rows.has(k)) report.rows.set(k, row);
+      else {
+        const existing = report.rows.get(k);
+        existing.sourceRefs = [...existing.sourceRefs, ...row.sourceRefs.filter(ref => !existing.sourceRefs.some(e => e.rowId === ref.rowId && e.quote === ref.quote))];
+      }
+    }
+  }
+  const accepted = [...report.rows.values()].filter(row=>row.active);
+  const gaps = [];
+  if (input.facts.length && !accepted.some(canUseInListing))
+    gaps.push('缺少适合标题的本品核心品名');
+  if (input.facts.length >= 3 && !accepted.some(row=>['属性','功能','场景','问题'].includes(row.layer)))
+    gaps.push('只补与确认事实及实际使用场景相关的意图');
+  if (gaps.length && batchReports.length) {
+    const last = batchReports.at(-1);
+    const correction='\n仅补所列缺口，返回新增的 terms。已通过的词无须重新生成。没有依据可返回空数组。\n'+
+      JSON.stringify({缺口:gaps,已保留:[...report.rows.values()].map(row=>row.term)});
     let repaired;
-    try { repaired = await ask(prompt+correction); }
+    try { repaired = await ask(last.prompt+correction, { tier: 'fast' }); }
     catch (error) {
       if (!accepted.length && (input.facts.length || !report.rows.size)) throw error;
     }
-    if (repaired) inspectTerms(repaired,evidence,report,await review(repaired));
+    if (repaired) inspectTerms(repaired,last.evidence,report,await review(repaired));
   }
   const rows = usableResults(report,input);
   if (reviewWithExisting) return rows;

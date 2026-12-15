@@ -5,7 +5,20 @@
   .steps li { flex-direction: column; gap: 4px; }
 }
 @media (max-width: 700px) {
-  .steps { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  /* 窄窗口下保持线性顺序：横向滚动，不拆成两行 */
+  .steps {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+  }
+  .steps li {
+    flex: none;
+    padding-inline: 10px;
+    scroll-snap-align: start;
+  }
+  .steps li:first-child { padding-left: 0; }
 }
 #notifications p { border-left: 3px solid var(--accent); padding: 7px 12px; background: var(--grey-1); }
 #content pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
@@ -154,7 +167,7 @@
 .product-photo-grid:not(:empty) { margin-top: 12px; }
 .product-photo-item { position: relative; min-width: 0; }
 .product-photo-item .competitor-photo { width: 100%; }
-.product-photo-item .product-photo-delete { position: absolute; top: 4px; right: 4px; width: 28px; height: 28px; min-height: 0; padding: 0; border-radius: 50%; background: white; color: #8b2020; font-size: 20px; line-height: 1; }
+.product-photo-item .product-photo-delete { position: absolute; top: 4px; right: 4px; width: 32px; height: 32px; min-height: 0; padding: 0; border-radius: 0; background: var(--photo-surface); color: var(--state-danger); font-size: 20px; line-height: 1; }
 .image-studio + [data-focus="finish"] { margin-inline-start: calc(var(--panel-padding) + 1px); justify-self: start; }
 .image-studio .image-studio-footer { justify-content: flex-start; margin-top: 20px; }
 .image-studio .panel-heading { align-items: center; }
@@ -164,7 +177,7 @@
 .image-ref select { min-width: 0; width: 100%; font-size: 13px; padding: 3px; }
 .image-slots { display: flex; flex-wrap: wrap; gap: 5px; margin: 12px 0 20px; }
 .image-slots button { padding: 5px 10px; min-height: 34px; }
-.image-slots [aria-pressed=true], .image-ref-tools [aria-pressed=true] { border-color: var(--accent); color: var(--accent); background: white; }
+.image-slots [aria-pressed=true], .image-ref-tools [aria-pressed=true] { border-color: var(--accent); color: var(--accent); background: var(--paper); }
 .image-slots [aria-pressed=true] { box-shadow: inset 0 -2px var(--accent); }
 .image-feedback { color: var(--accent); overflow-wrap: anywhere; }
 .image-feedback:not(:empty) { margin-bottom: 12px; }
@@ -184,7 +197,7 @@
 .image-ref-choice { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .image-ref-choice input { width: auto; min-height: 0; accent-color: var(--accent); }
 .image-preview > .competitor-photo, .image-placeholder { width: min(100%,340px); aspect-ratio: 1; }
-.image-placeholder { display: grid; place-items: center; background: white; color: var(--text-secondary); border: 1px dashed var(--line-strong); }
+.image-placeholder { display: grid; place-items: center; background: var(--photo-surface); color: var(--text-secondary); border: 1px dashed var(--line-strong); }
 .image-wall { max-height: 420px; overflow: auto; overscroll-behavior: contain; padding: 5px 5px 8px; }
 .image-ref.competitor-card { grid-template-columns: minmax(0,1fr); gap: 5px; align-content: start; padding: 5px; }
 .image-ref-tools { display: flex; gap: 4px; }
@@ -198,6 +211,34 @@
 .image-classification-progress progress { display: block; width: min(100%, 34rem); height: 10px; accent-color: var(--accent); }
 .image-classification-stage { color: var(--text-secondary); }
 .image-classification-stage:empty { display: none; }
+.product-photo-role { margin-top: 4px; font-size: 12px; padding: 3px 4px; min-height: 28px; }
+.product-photo-hint { margin-top: 8px; font-size: 13px; }
+.image-ref-rank-row { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; min-height: 22px; }
+.image-ref-rank-row:not(:has(:not([hidden]))) { display: none; }
+.image-ref-promote { min-height: 22px; padding: 1px 6px; font-size: 12px; }
+.image-tag-pill { display: inline-block; padding: 1px 5px; font-size: 12px; border: 1px solid var(--line); background: var(--grey-1); color: var(--ink); line-height: 1.35; }
+.image-tag-pill.tag-high { border-color: var(--state-success-line); color: var(--state-success); background: var(--state-success-bg); }
+.slot-preset-hint { margin: 0; font-size: 13px; }
+.slot-selected-refs { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); background: var(--grey-1); }
+.slot-ref-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 112px)); gap: 8px; justify-content: start; }
+.slot-ref-card { display: grid; gap: 4px; padding: 6px; border: 1px solid var(--line); background: var(--paper); justify-items: center; align-content: start; }
+.slot-ref-card.is-primary { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.slot-ref-card.is-secondary { border-color: var(--line-strong); }
+.slot-ref-card .competitor-photo { width: 100%; }
+.slot-ref-card img { display: block; width: 100%; height: auto; aspect-ratio: 1; object-fit: contain; background: var(--photo-surface); }
+.slot-ref-card .image-tag-pill { align-self: start; justify-self: center; line-height: 1.3; }
+.slot-ref-card button:not(.competitor-photo) { width: 100%; min-height: 26px; padding: 2px 6px; font-size: 12px; }
+/* Gallery-side per-slot reference picking */
+.gallery-slot-picker { display: grid; gap: 6px; margin: 10px 0 2px; padding: 10px; border: 1px solid var(--line); background: var(--grey-1); }
+.gallery-slot-buttons { display: flex; flex-wrap: wrap; gap: 5px; }
+.gallery-slot-buttons button { min-height: 30px; padding: 3px 9px; font-size: 13px; }
+.gallery-slot-buttons button.is-active { border-color: var(--accent); color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
+.gallery-pick-hint { margin: 2px 0 0; font-size: 13px; }
+.image-ref.is-picked { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.slot-ref-picker-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.slot-ref-picker-head > button { min-height: 30px; padding: 3px 10px; font-size: 13px; }
+
+.secondary-ref-focus-field textarea { min-height: 54px; }
 @media (max-width: 800px) {
   .image-studio .panel-heading { align-items: start; flex-wrap: wrap; }
 }
@@ -236,7 +277,7 @@ body.is-pake-desktop {
 .topbar-group {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   flex: none;
 }
 
@@ -330,13 +371,17 @@ body.is-pake-desktop {
   width: var(--sidebar-w);
   padding: 20px 16px 16px;
   z-index: 20;
-  transition: transform 0.16s ease, opacity 0.16s ease;
+  /* 展开时立即可见，收起时延迟到滑出结束再隐藏 */
+  transition: transform 0.16s ease, opacity 0.16s ease, visibility 0s;
 }
 
 body.sidebar-collapsed .sidebar {
   transform: translateX(-100%);
   opacity: 0;
   pointer-events: none;
+  /* 收起后必须离开焦点顺序，否则 Tab 会聚焦到屏幕外的链接；等滑出结束再隐藏 */
+  visibility: hidden;
+  transition: transform 0.16s ease, opacity 0.16s ease, visibility 0s linear 0.16s;
 }
 
 #sidebar-resizer {
@@ -456,6 +501,54 @@ body.sidebar-collapsed main {
 .history-search-empty {
   margin-top: 16px;
 }
+
+/* In-page find bar (public/js/find-in-page.js); searches input/textarea too */
+.page-find {
+  position: fixed;
+  top: calc(var(--topbar-h) + 8px);
+  right: 18px;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.14);
+}
+
+.page-find[hidden] { display: none; }
+
+.page-find .page-find-input {
+  width: 224px;
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: 14px;
+}
+
+.page-find .page-find-counter {
+  min-width: 46px;
+  color: var(--text-secondary);
+  font: 13px var(--font-en);
+  text-align: center;
+}
+
+.page-find button {
+  width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 15px;
+}
+
+.page-find button:hover { color: var(--accent); }
+
+/* Value text cannot be highlighted, so the matched box is outlined instead */
+.page-find-hit { outline: 2px solid #ff9500; outline-offset: 1px; }
+
+::highlight(find-match) { background: rgba(255, 214, 10, 0.58); }
+::highlight(find-active) { background: rgba(255, 149, 0, 0.92); }
 
 /* Disable Pake's 20px full-width top drag overlay; #tb-drag handles window dragging */
 body.is-pake-desktop #pake-top-dom {

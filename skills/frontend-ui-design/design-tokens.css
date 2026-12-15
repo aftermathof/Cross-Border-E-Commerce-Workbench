@@ -18,11 +18,11 @@
   --grey-3: #737373;           /* 暗灰：辅助文字/meta */
 
   --line: #d4d4d2;             /* 细分割线 */
-  --line-strong: #b0b0ae;      /* 强调分割线 */
+  --line-strong: #868684;      /* 强调分割线 */
 
   --text-body: #1a1a1a;        /* 正文 */
   --text-secondary: #4a4a4a;   /* 次要文字 */
-  --text-helper: #737373;      /* 辅助文字：日期/标签 */
+  --text-helper: #666666;      /* 辅助文字：日期/标签 */
 
   /* ---- 字体（用户定制）---- */
   --font-cn: "LXGW WenKai GB Screen", "霞鹜文楷 GB 屏幕阅读版", "LXGW WenKai Screen", "霞鹜文楷 屏幕阅读版", serif;
@@ -233,4 +233,77 @@ h3 {
 /* ============ 英文/数字统一 Times New Roman ============ */
 .en, .num, code, .char-count {
   font-family: var(--font-en);
+}
+
+
+/* ============================================================
+   Dark appearance - follows the system setting (no app-level
+   switch). Only the token values change; every rule already
+   reads these variables.
+   ============================================================ */
+:root { color-scheme: light; --photo-surface: #ffffff; }
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+
+    --paper: #141414;
+    --ink: #ededeb;
+    --accent: #7d9bff;
+    --accent-ink: #7d9bff;
+    --accent-on: #10131c;
+
+    --grey-1: #1f1f1f;
+    --grey-2: #333331;
+    --grey-3: #a0a09e;
+
+    --line: #333331;
+    --line-strong: #6a6a68;
+
+    --text-body: #e4e4e2;
+    --text-secondary: #b4b4b2;
+    --text-helper: #a0a09e;
+
+    /* surfaces that hold product photos stay light: the photos have white
+       backgrounds and would otherwise float on a dark tile */
+    --photo-surface: #f7f7f5;
+  }
+}
+
+
+/* ============================================================
+   State colors - one token per meaning, so a status never has to
+   borrow the brand blue. Light values match the previous hard-coded
+   hexes exactly; only the dark block re-tunes them.
+   ============================================================ */
+:root {
+  --state-success: #047857;
+  --state-success-bg: #ecfdf5;
+  --state-success-line: #10b981;
+  --state-warning: #b45309;
+  --state-warning-bg: #fffbeb;
+  --state-warning-line: #d97706;
+  --state-danger: #b91c1c;
+  --state-danger-bg: #fef2f2;
+  --state-danger-line: #dc2626;
+  --state-info-bg: #e4f2fa;
+  --note-highlight: #8fe8ec;
+  --note-highlight-ink: #203950;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --state-success: #6ee7b7;
+    --state-success-bg: #06251c;
+    --state-success-line: #34d399;
+    --state-warning: #fcd34d;
+    --state-warning-bg: #2a1f06;
+    --state-warning-line: #fbbf24;
+    --state-danger: #fca5a5;
+    --state-danger-bg: #2a1111;
+    --state-danger-line: #f87171;
+    --state-info-bg: #16233a;
+    --note-highlight: #14555c;
+    --note-highlight-ink: #d7fbfd;
+  }
 }

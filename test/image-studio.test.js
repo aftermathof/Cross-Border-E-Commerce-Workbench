@@ -1,3 +1,5 @@
+import { createProjectWithListing } from './fixtures/listing-material.js';
+import { launchEgoTestBrowser } from './fixtures/ego-browser.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { access, copyFile, readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -11,13 +13,146 @@ import { createProject, commitProject, readProject, readStudioImage } from '../l
 import { runCaseAction } from '../lib/case-library.js';
 import { execute } from '../skills/wo-mercado-workbench/scripts/run.js';
 
+const reviewPass = {sellingPoint:'与选题一致',scene:'符合项目',comparison:'已核对参考图',issues:[]};
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADElEQVR4nGP8zwACAAYIAQFazwZIAAAAAElFTkSuQmCC','base64');
 const productPhoto = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGNkYGhgYGBgYgADAAWqAITDD4JjAAAAAElFTkSuQmCC','base64');
+
+test('从生图页面选主次参考、优化出图、确认并覆盖入库，刷新读回最新确认稿', {
+  skip:process.env.WORKBENCH_EGO_TEST !== '1'
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(),'wb-image-flow-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const book = await createProjectWithListing({projectsDir:root,name:'生图验收',market:'br',category:'MLB5412',price:120});
+  const listings = ['MLB1234567890','MLB1234567891'].map((id,i)=>({
+    id,batch:book.project.batch,站点:'br',平台:'美客多',商品ID:id,标题:'参考 '+i,
+    链接:'https://produto.mercadolivre.com.br/MLB-'+id.slice(3)+'-exemplo',
+    主图及轮播图:['https://http2.mlstatic.com/cover-'+i+'.png']
+  }));
+  await commitProject(book.file,{expectedRevision:book.revision,append:{官网竞品:listings}});
+  const focus = '仅借次图底部留白';
+  let renders = 0;
+  const cases = (action,data)=>runCaseAction(action,data,{casesDir:join(root,'案例')});
+  const imageEngine = {
+    async planTopic() { return {topic:'展示套装',evidence:'本品清单',conflictIndex:0}; },
+    async derivePrompt({references,secondaryRefFocus}) {
+      assert.equal(references.length,2);
+      assert.equal(secondaryRefFocus,focus);
+      return {prompt:'白底拍摄套装'};
+    },
+    async optimizePrompt({prompt,suggestion}) {
+      assert.equal(prompt,'白底拍摄套装');
+      assert.equal(suggestion,'增加底部留白');
+      return {prompt:'白底拍摄套装，底部留白'};
+    },
+    async generateImage({directory}) {
+      await writeFile(join(directory,'preview.png'),++renders===1 ? pixel : productPhoto);
+      return 'preview.png';
+    }
+  };
+  const server = createWorkbenchApp({root,cases,imageEngine}).listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const browser = await launchEgoTestBrowser();
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  await page.route('https://http2.mlstatic.com/**',route=>route.fulfill({contentType:'image/png',body:pixel}));
+  const origin = 'http://127.0.0.1:'+server.address().port;
+  await page.goto(origin+'/#images/'+encodeURIComponent(book.id));
+  const button = name=>page.getByRole('button',{name,exact:true});
+  const field = key=>page.locator('[data-draft-key="'+key+'"]');
+  await button('去上方选择参考图').click();
+  await button('选用').first().click();
+  await button('选用').first().click();
+  await page.getByLabel('具体参考次图的点').fill(focus);
+  await button('生成提示词').click();
+  await page.waitForFunction(()=>document.querySelector('[data-draft-key="prompt"]')?.value==='白底拍摄套装');
+  await field('suggestion').fill('增加底部留白');
+  await button('按建议优化提示词').click();
+  await page.waitForFunction(()=>document.querySelector('[data-draft-key="prompt"]')?.value==='白底拍摄套装，底部留白');
+  for (const version of [1,2]) {
+    if (version===2) await field('prompt').fill('更新版：镜头拉远');
+    await button('确认提示词并生成图片').click();
+    await button('确认这张图').click();
+    await button('第 1 张成品图入库').click();
+    await button('确认入库').click();
+    await button('第 1 张成品图出库').waitFor();
+  }
+  await page.reload();
+  await button('第 1 张 ✓').click();
+  await button('第 1 张成品图出库').waitFor();
+  assert.equal(await field('prompt').inputValue(),'更新版：镜头拉远');
+  const [record] = (await cases('list',{market:'br',categoryId:book.project.categoryId})).cases;
+  assert.equal(record.archivedImages.length,1);
+  const [image] = record.archivedImages;
+  const result = await cases('readCaseImage',{market:'br',categoryId:book.project.categoryId,caseId:record.id,imageKey:image.key});
+  assert.deepEqual(Buffer.from(result.data,'base64'),productPhoto);
+});
+
+test('三栏确认后，生图工作台把成稿和本批调研交给选题与写词', async t => {
+  const root = await mkdtemp(join(tmpdir(),'wb-image-listing-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  let book = await createProject({projectsDir:root,name:'激光水平仪',market:'br',category:'MLB5412',price:120});
+  const {batch} = book.project;
+  const checked = {status:'confirmed',inputs:[]};
+  const row = (text,zh) => ({id:'current',text,zh});
+  book = await commitProject(book.file,{expectedRevision:book.revision,stages:{
+    keywords:checked,title:checked,selling:checked,points:checked,description:{...checked,status:'draft'}
+  },append:{
+    标题:[row('Nível a laser','激光水平仪成稿')],
+    五点:[row('Alinhe as juntas','五点：对齐砖缝')],
+    详细描述:[row('Use na instalação de revestimentos','详情：铺装墙面饰材')],
+    竞品分析:[{id:'task',batch,kind:'comparison',scene:'贴墙砖',need:'安装师傅核对接缝',dimension:'标线可见性'},
+      {id:'old-task',batch:'old',kind:'comparison',scene:'旧批过时场景'}],
+    评论原文:[{id:'review',batch,text:'Uso para alinhar rejuntes.'},
+      {id:'theme',batch,kind:'reviewTheme',reviewIds:['review'],theme:'排砖后检查接缝'}]
+  },project:{socialSceneResearch:{batch,scenes:[{scene:'本地翻修工地定位',audience:'装修工',sourceMarket:'BR'}]}}});
+  const contexts = [];
+  const runner = async (_operation,{prompt,agent}) => {
+    if(agent==='prompt-reviewer') return reviewPass;
+    contexts.push(prompt);
+    return prompt.includes('conflictIndex=0')
+      ? {topic:'贴砖对缝',evidence:'本品确认可同时投射水平与竖直线',reason:'',conflictIndex:0}
+      : {prompt:'拍巴西装修工穿施工服对齐墙砖，镜头沿用参考图的侧光。'};
+  };
+  const cases = async op => op==='list' ? {cases:[{id:'ref',archivedImages:[
+    {key:'position:1',imageCategory:'主图',sha256:createHash('sha256').update(pixel).digest('hex')}
+  ]}]} : {data:pixel.toString('base64'),sha256:createHash('sha256').update(pixel).digest('hex')};
+  const imageEngine = {
+    planTopic:opts=>generation.planTopic(opts,async (kind,request)=>request.images.length
+      ? {observations:[{number:1,evidence:'参考图是便装女模特，左侧柔光'}]} : runner(kind,request)),
+    derivePrompt:opts=>generation.derivePrompt(opts,runner)
+  };
+  const server = createWorkbenchApp({root,cases,imageEngine}).listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const url = 'http://127.0.0.1:'+server.address().port+'/api/v2/projects/'+encodeURIComponent(book.id)+'/images';
+  let view = await (await fetch(url)).json();
+  const post = (action,data={}) => fetch(url,{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({action,revision:view.revision,index:1,...data})});
+  view = await (await post('setSlotRefs',{refIds:[view.refs[0].id]})).json();
+  const blocked = await post('prompt');
+  assert.equal(blocked.status,422);
+  assert.match((await blocked.json()).error,/详细描述/);
+  assert.equal((await post('generate',{prompt:'直接出图'})).status,422);
+  assert.equal(contexts.length,0);
+  book = await readProject(book.file,{readOnly:true});
+  await commitProject(book.file,{expectedRevision:book.revision,stages:{description:checked}});
+  view = await (await fetch(url)).json();
+  const drafted = await post('prompt');
+  const result = await drafted.json();
+  assert.equal(drafted.status,200,result.error);
+  assert.equal(contexts.length,3);
+  for (const context of contexts) {
+    for (const input of ['Nível a laser','五点：对齐砖缝','详情：铺装墙面饰材','安装师傅核对接缝',
+      '排砖后检查接缝','本地翻修工地定位','便装女模特，左侧柔光']) assert.ok(context.includes(input),input);
+    assert.doesNotMatch(context,/旧批过时场景/u);
+  }
+});
 
 test('手填提示词直接生成，点击前和出图期间的资料更新均保留',async t=>{
   const root=await mkdtemp(join(tmpdir(),'wb-direct-render-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
-  const book=await createProject({projectsDir:root,name:'样品',market:'br',category:'MLB5412',price:120});
+  const book=await createProjectWithListing({projectsDir:root,name:'样品',market:'br',category:'MLB5412',price:120});
   const prompt='白底展示三脚架。';
   const imageEngine={async generateImage({project,directory,prompt:received}){
     assert.equal(received,prompt);
@@ -48,7 +183,7 @@ test('手填提示词直接生成，点击前和出图期间的资料更新均�
 test('经生图入口选题、反推、优化和出图均综合全部当前选图，按图版本复用观察', async t=>{
   const root = await mkdtemp(join(tmpdir(),'wb-selected-images-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
-  const book = await createProject({projectsDir:root,name:'支架',market:'br',category:'MLB5412',price:120});
+  const book = await createProjectWithListing({projectsDir:root,name:'支架',market:'br',category:'MLB5412',price:120});
   const pngs = execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-B','-c',[
     'import base64, io',
     'from PIL import Image',
@@ -56,8 +191,8 @@ test('经生图入口选题、反推、优化和出图均综合全部当前选�
     ' b=io.BytesIO(); Image.new("RGB",(2,2),(i*30,32,64)).save(b,"PNG"); print(base64.b64encode(b.getvalue()).decode())'
   ].join('\n')],{encoding:'utf8',windowsHide:true}).trim().split(/\s+/u);
   const digest = data=>createHash('sha256').update(Buffer.from(data,'base64')).digest('hex');
-  const versions = [0,1,2,3,4,5];
-  const labels = ['左侧柔光','俯拍','侧面','底部留白','末批黄铜标签','新增竖线','换版斜切窗'].map((v,i)=>v+'-fixture-'+i);
+  const versions = [0,1,2];
+  const labels = ['左侧柔光','俯拍','侧面','换版斜切窗'].map((v,i)=>v+'-fixture-'+i);
   const cases = async (operation,{caseId})=>{
     if (operation==='list') return {cases:versions.map((version,i)=>({id:'case'+i,archivedImages:[
       {key:'position:1',sha256:digest(pngs[version]),imageCategory:'主图'}]}))};
@@ -68,7 +203,17 @@ test('经生图入口选题、反推、优化和出图均综合全部当前选�
   const batches = [], compositions = [];
   let expected;
   const hand = '用户手写正面机位';
-  const run = async (operation,{images,prompt,cwd})=>{
+  const run = async (operation,{images,prompt,cwd,agent})=>{
+    if(agent==='prompt-reviewer') {
+      compositions.push('审核');
+      assert.equal(images.length,expected.length);
+      return reviewPass;
+    }
+    if(agent==='scene-planner') return {objective:'正面',camera:'平视',regions:[{area:'中央',action:'展示',check:'正面'}],shapes:[]};
+    if(agent==='image-reviewer') {
+      compositions.push('成图审核');
+      return {checks:[{number:1,visible:'正面',ok:true}],poseAndScaleChanged:true,productFidelity:true,noContamination:true,compositionClean:true,issues:[],retryHint:''};
+    }
     if (operation==='analyze' && images.length) {
       const observations = [];
       for (const file of images) {
@@ -80,7 +225,6 @@ test('经生图入口选题、反推、优化和出图均综合全部当前选�
       batches.push(observations.map(r=>r.evidence));
       return {observations};
     }
-    for (const label of labels) assert.equal(prompt.includes(label),expected.includes(label),label);
     if (operation==='render') {
       assert.ok(prompt.includes(hand));
       compositions.push('出图');
@@ -88,7 +232,9 @@ test('经生图入口选题、反推、优化和出图均综合全部当前选�
       await writeFile(file,pixel);
       return {file,directory:cwd};
     }
+    for (const label of labels) assert.equal(prompt.includes(label),expected.includes(label),label);
     if (prompt.includes('conflictIndex=0')) {
+      assert.match(prompt, /"currentTopic":"","currentPrompt":"","savedEvidence":""/);
       compositions.push('选题');
       return {topic:'站立展示',evidence:'底座',reason:'',conflictIndex:0};
     }
@@ -109,31 +255,43 @@ test('经生图入口选题、反推、优化和出图均综合全部当前选�
     view=await response.json();
     assert.equal(response.status,200,view.error);
   };
-  const choose=(i,selected)=>({refId:ids[i],category:'主图',selected});
-  await act('setReferences',{choices:[choose(5,false)]});
-  expected=labels.slice(0,5);
-  await act('prompt',{});
-  assert.ok(view.slots[0].prompt.endsWith(labels[4]));
-  assert.deepEqual(batches,[labels.slice(0,4),[labels[4]]]);
-  await act('setReferences',{choices:[choose(1,false),choose(5,true)]});
-  expected=[labels[0],...labels.slice(2,6)];
-  await act('optimize',{prompt:hand,suggestion:'拉远镜头'});
-  assert.ok(view.slots[0].prompt.endsWith(labels[5]));
-  assert.deepEqual(batches.at(-1),[labels[5]]);
-  await act('setReferences',{choices:[choose(3,false),choose(1,true)]});
-  versions[0]=6;
-  expected=[labels[6],labels[1],labels[2],labels[4],labels[5]];
+  await act('setSlotRefs',{refIds:[ids[0],ids[1]]});
+  expected=[labels[0],labels[1]];
+  await act('prompt',{secondaryRefFocus:'参考次图底座光影'});
+  assert.ok(view.slots[0].prompt.endsWith(labels[1]));
+  assert.deepEqual(batches,[[labels[0],labels[1]]]);
+  await act('setSlotRefs',{refIds:[ids[0],ids[2]]});
+  assert.equal(view.slots[0].secondaryRefFocus,'');
+  expected=[labels[0],labels[2]];
+  await act('optimize',{prompt:hand,suggestion:'拉远镜头',secondaryRefFocus:'参考次图侧面角度'});
+  assert.ok(view.slots[0].prompt.endsWith(labels[2]));
+  assert.deepEqual(batches.at(-1),[labels[2]]);
+  versions[0]=3;
+  expected=[labels[3],labels[2]];
+  await act('prompt',{prompt:view.slots[0].prompt});
+  assert.deepEqual(batches.at(-1),[labels[3]]);
   await act('generate',{prompt:hand});
+  const originalPreview = view.slots[0].preview;
+  await act('setSlotRefs',{refIds:[ids[0],ids[2]]});
+  assert.equal(view.slots[0].preview,originalPreview);
   assert.equal(view.slots[0].prompt,hand);
-  assert.deepEqual(view.slots[0].refs,[ids[0],ids[1],ids[2],ids[4],ids[5]]);
-  assert.deepEqual(batches,[labels.slice(0,4),[labels[4]],[labels[5]],[labels[6]]]);
-  assert.deepEqual(compositions,['选题','反推','优化','出图']);
+  assert.deepEqual(view.slots[0].selectedRefs,[ids[0],ids[2]]);
+  assert.deepEqual(compositions,['选题','反推','审核','反推','优化','审核','优化','选题','反推','审核','反推','出图','成图审核']);
+  versions.pop();
+  const postRender = mode => fetch(url,{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({action:'generate',revision:view.revision,index:1,prompt:hand,designRefMode:mode})});
+  const missing = await postRender('all_selected');
+  assert.equal(missing.status,422);
+  assert.match((await missing.json()).error,/参考图已移除/);
+  await act('generate',{prompt:hand,designRefMode:'primary_only'});
+  versions.length = 0;
+  await act('generate',{prompt:hand,designRefMode:'text_blueprint'});
 });
 
 test('反推时本品资料更新，保留原稿和逐图分析并用新资料重组',async t=>{
   const root = await mkdtemp(join(tmpdir(),'wb-recompose-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
-  const b = await createProject({projectsDir:root,name:'相机',market:'br',category:'MLB5412',price:120});
+  const b = await createProjectWithListing({projectsDir:root,name:'相机',market:'br',category:'MLB5412',price:120});
   const listing = {id:'a',平台:'美客多',商品ID:'MLB1234567890',标题:'Camera',
     链接:'https://produto.mercadolivre.com.br/MLB-1234567890-camera',主图及轮播图:['https://http2.mlstatic.com/cover.png']};
   const before = await commitProject(b.file,{expectedRevision:b.revision,append:{'官网竞品':[listing]}});
@@ -147,7 +305,8 @@ test('反推时本品资料更新，保留原稿和逐图分析并用新资料�
       const [ref] = references;
       if (!drafts.length) {
         await saveDesigns([{ref,evidence:'俯拍展示底座'}]);
-        await commitProject(b.file,{expectedRevision:before.revision,append:{'本品资料':[
+        const latestBook = await readProject(b.file,{readOnly:true});
+        await commitProject(b.file,{expectedRevision:latestBook.revision,append:{'本品资料':[
           {id:'base',field:'结构',value:'金属底座',confirmed:true,source:'供应商'}]}});
       } else {
         assert.equal(ref.designEvidence,'俯拍展示底座');
@@ -163,8 +322,10 @@ test('反推时本品资料更新，保留原稿和逐图分析并用新资料�
   t.after(()=>new Promise(resolve=>srv.close(resolve)));
   const url='http://127.0.0.1:'+srv.address().port+'/api/v2/projects/'+encodeURIComponent(b.id)+'/images';
   const initial=await (await fetch(url)).json();
+  const picked=await (await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action:'setSlotRefs',index:1,refIds:[initial.refs[0].id],revision:initial.revision})})).json();
   const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({action:'prompt',index:1,revision:initial.revision})});
+    body:JSON.stringify({action:'prompt',index:1,revision:picked.revision})});
   const result=await response.json();
   assert.equal(response.status,200,result.error);
   assert.deepEqual(drafts,['整机外形','金属底座']);
@@ -201,62 +362,60 @@ test('参考图按官网销量榜卡片的类目和排名归档价格', async t=
   assert.deepEqual(item.priceRanking,{url:ranking,categoryId,rank:7});
 });
 
-test('参考图批量变更一次写入，重试与旧版本冲突不覆盖新选择', async t=>{
-  const root = await mkdtemp(join(tmpdir(),'wb-reference-choices-'));
+test('参考图批量分类一次写入；未知编号整批拒绝且不改动已存分类', async t=>{
+  const root = await mkdtemp(join(tmpdir(),'wb-reference-categories-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
-  const project = await createProject({projectsDir:root,name:'批量选图',market:'br',category:'MLB5412',price:120});
+  const project = await createProject({projectsDir:root,name:'批量分类',market:'br',category:'MLB5412',price:120});
   const id = 'MLB1234567890', category = '产品对比';
   const listing = {id:'a',batch:project.project.batch,站点:'br',商品ID:id,平台:'美客多',标题:'Camera',
-    链接:'https://produto.mercadolivre.com.br/MLB-1234567890-camera',主图及轮播图:['https://http2.mlstatic.com/camera.png']};
-  const before = await commitProject(project.file,{expectedRevision:project.revision,append:{'官网竞品':[listing]}});
-  let lists = 0;
-  const cases = async action=>{
-    assert.equal(action,'list');
-    lists++;
-    return {cases:[{id:'case1',platform:'mercadolibre',productId:id,archivedImages:[{key:'own:sample:1',sha256:'sha'}]}]};
-  };
-  const server = createWorkbenchApp({root,cases}).listen(0,'127.0.0.1');
+    链接:'https://produto.mercadolivre.com.br/MLB-1234567890-camera',主图及轮播图:['https://http2.mlstatic.com/camera.png','https://http2.mlstatic.com/camera-2.png']};
+  await commitProject(project.file,{expectedRevision:project.revision,append:{'官网竞品':[listing]}});
+  const server = createWorkbenchApp({root,cases:async()=>({cases:[]})}).listen(0,'127.0.0.1');
   await new Promise(resolve=>server.once('listening',resolve));
   t.after(()=>new Promise(resolve=>server.close(resolve)));
   const url = 'http://127.0.0.1:'+server.address().port+'/api/v2/projects/'+encodeURIComponent(project.id)+'/images';
   const initial = await (await fetch(url+'/workbook')).json();
-  const local = initial.refs.find(ref=>!ref.libraryOnly).id;
-  const library = initial.refs.find(ref=>ref.libraryOnly).id;
-  const off = {refId:local,category,selected:false};
-  const payload = {action:'setReferences',revision:initial.revision,choices:[{...off,selected:true},off,{...off,refId:library}]};
+  const target = initial.refs.find(ref=>ref.galleryPosition===2).id;
   function post(body) {
     return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   }
-  const listCount = lists;
-  const result = await post(payload);
-  assert.equal(result.status,200);
-  const saved = await result.json();
-  assert.equal(lists-listCount,1);
-  assert.ok(saved.refs.every(ref=>!ref.selected && ref.category==='主图'));
-  const firstSave = await readProject(project.file,{readOnly:true});
-  assert.equal(firstSave.revision,before.revision+1);
-  assert.equal((await post(payload)).status,200);
-  assert.equal((await post({...payload,choices:[{...off,selected:true}]})).status,409);
-  assert.equal((await post({...payload,revision:saved.revision,choices:[{...off,selected:true},{...off,refId:'missing'}]})).status,422);
-  const reopened = await readProject(project.file,{readOnly:true});
-  assert.equal(reopened.revision,firstSave.revision);
-  assert.deepEqual(reopened.imageStudio.referenceChoices,firstSave.imageStudio.referenceChoices);
-  assert.equal(reopened.imageStudio.referenceChoices[local].selected,false);
+  // Unknown id must reject the whole batch and persist nothing.
+  const bad = await post({action:'setReferenceCategories',revision:initial.revision,choices:[
+    {refId:target,category},
+    {refId:'missing',category}
+  ]});
+  assert.equal(bad.status,422);
+  assert.equal((await (await fetch(url)).json()).refs.find(r=>r.id===target).classified,false);
+
+  // Selecting a nonexistent image also leaves the revision unchanged.
+  const wrong = await post({action:'setSlotRefs',revision:initial.revision,index:2,refIds:['missing']});
+  assert.equal(wrong.status,422);
+
+  const good = await post({action:'setReferenceCategories',revision:initial.revision,choices:[{refId:target,category}]});
+  assert.equal(good.status,200);
+  const saved = await good.json();
+  assert.equal(saved.refs.find(r=>r.id===target).category,category);
+  assert.equal(saved.refs.every(r=>r.selected===undefined),true,'参考图不再带勾选状态');
+
+  const slot = await post({action:'setSlotRefs',revision:saved.revision,index:2,refIds:[target]});
+  assert.equal(slot.status,200);
+  const picked = await slot.json();
+  assert.deepEqual(picked.slots[1].selectedRefs,[target]);
 });
 
 test('首图固定，旧合并类按像素复判；同类库图优先并保留已选竞品图',async t=>{
   const root = await mkdtemp(join(tmpdir(),'wb-priority-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
-  const book = await createProject({projectsDir:root,name:'图库优先',market:'br',category:'MLB5412',price:120});
+  const book = await createProjectWithListing({projectsDir:root,name:'图库优先',market:'br',category:'MLB5412',price:120});
   const cdn = 'https://http2.mlstatic.com/cover.png';
   const listing = {id:'a',batch:book.project.batch,站点:'br',商品ID:'MLB1234567890',平台:'美客多',标题:'Camera',
-    链接:'https://produto.mercadolivre.com.br/MLB-1234567890-camera',主图及轮播图:[cdn]};
+    链接:'https://produto.mercadolivre.com.br/MLB-1234567890-camera',主图及轮播图:[cdn,'https://http2.mlstatic.com/detail.png']};
   const saved = await commitProject(book.file,{expectedRevision:book.revision,append:{'官网竞品':[listing]}});
   const reads = [], sources = [], inspected = [];
   const cases = async(action,data)=>{
     if(action==='list') return {cases:[{id:'example',platform:'amazon',kind:'competitor',archivedImages:[
       {key:'position:1',sha256:'file-a',imageCategory:'主图'},
-      {key:'position:2',sha256:'file-a',imageCategory:'主图'}]}]};
+      {key:'position:2',sha256:'file-b',imageCategory:'主图'}]}]};
     assert.equal(action,'readCaseImage');
     reads.push(data.imageKey);
     return {sha256:'file-a',data:pixel.toString('base64')};
@@ -275,35 +434,30 @@ test('首图固定，旧合并类按像素复判；同类库图优先并保留�
   const url='http://127.0.0.1:'+server.address().port+'/api/v2/projects/'+encodeURIComponent(book.id)+'/images';
   const get=()=>fetch(url).then(r=>r.json());
   let view=await get();
-  assert.deepEqual(view.slots.map(slot=>slot.category),['主图','产品展示','产品展示','产品对比','产品对比','产品对比','用户体验','用户体验','用户体验']);
-  const current=view.refs.find(ref=>!ref.archived).id;
-  await commitProject(book.file,{expectedRevision:saved.revision,imageStudio:{slots:view.slots.map(s=>({index:s.index,category:'主图与产品展示',refs:[],prompt:''})),
-    referenceChoices:{[current]:{category:'主图与产品展示',selected:false}}}});
+  assert.deepEqual(view.slots.map(slot=>slot.category),['主图','产品对比','产品展示','产品展示','产品展示','产品展示','用户体验','用户体验','产品展示']);
+  const current=view.refs.find(ref=>!ref.archived && ref.galleryPosition>1).id;
+  await commitProject(book.file,{expectedRevision:saved.revision,imageStudio:{slots:view.slots.map(s=>({index:s.index,category:'主图与产品展示',prompt:''})),
+    refCategories:{[current]:'主图与产品展示'}}});
   view=await get();
   const action=async(action,data={})=>{
     const res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,revision:view.revision,...data})});
     view=await res.json();
     assert.equal(res.status,200,JSON.stringify(view));
   };
-  assert.equal(view.refs.find(r=>r.id===current).selected,false);
-  await action('setReference',{refId:current,category:'',selected:true});
-  await action('setReference',{refId:current,category:'',selected:false});
-  await action('classify');
-  assert.deepEqual(inspected,view.refs.filter(r=>r.galleryPosition===2).map(r=>r.id));
-  assert.equal(view.refs.find(r=>r.id===current).selected,false);
-  await action('setReference',{refId:current,category:'主图',selected:true});
-  await action('prompt',{index:1});
-  assert.deepEqual(sources.pop(),['品类库','当前竞品']);
-  assert.equal(reads.length,2);
-  await action('setReferences',{choices:view.refs.filter(r=>r.archived).map(r=>({refId:r.id,category:r.category,selected:false}))});
-  await action('prompt',{index:1});
+  assert.equal(view.refs.find(r=>r.id===current).category,'产品展示');
+  assert.equal(view.refs.find(r=>r.libraryOnly && r.galleryPosition===2).classified,false);
+  assert.equal(view.refs.some(r=>r.selected!==undefined),false,'不再有全局勾选状态');
+  await action('setSlotRefs',{index:3,refIds:[current]});
+  await action('prompt',{index:3});
   assert.deepEqual(sources.pop(),['当前竞品']);
+  // A local competitor image needs no archive read.
+  assert.equal(reads.length,0);
 });
 
-test('逐图确认、改稿和归档可独立于文字流程，已确认的原图随 XLSX 恢复', async t=>{
+test('成稿后逐图确认、改稿和归档，已确认的原图随 XLSX 恢复', async t=>{
   const root = await mkdtemp(join(tmpdir(),'wb-image-suite-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
-  const project = await createProject({projectsDir:root,name:'相机',market:'br',category:'MLB5412',price:120,facts:[{field:'颜色',value:'黑色'}]});
+  const project = await createProjectWithListing({projectsDir:root,name:'相机',market:'br',category:'MLB5412',price:120,facts:[{field:'颜色',value:'黑色'}]});
   const imageDirectory = join(root,'生图');
   await assert.rejects(access(imageDirectory),{code:'ENOENT'});
   const workingDirs = new Set();
@@ -383,23 +537,20 @@ test('逐图确认、改稿和归档可独立于文字流程，已确认的原�
   }
   await action('slotCategory',{index:1,category:comparison},422);
   await action('slotCategory',{index:2,category:'主图'},422);
-  await action('generate',{index:3,prompt:'第二张'},422);
   const beforeClassify = view.revision;
   await action('classify');
   const refId = view.refs[1].id;
   assert.equal(view.refs[1].category,display);
-  assert.equal(view.refs[1].selected,true);
-  await action('setReference',{refId,category:display,selected:true,revision:beforeClassify},409);
-  // A selection saved during a copy workflow must survive its independent workbook commit.
+  // A classification saved during a copy workflow must survive its independent workbook commit.
   const translated = await execute({action:'translate',file:project.file,root},null,{ask:async()=>{
-    await action('setReference',{refId,category:comparison,selected:true});
+    await action('setReferenceCategory',{refId,category:comparison});
     return {translations:[{id:1,text:'相机'},{id:2,text:'相机'}]};
   }});
   assert.equal(translated.sheets.官网竞品[0].中文译文.标题.text,'相机');
   view = await (await fetch(url)).json();
   assert.equal(view.refs[1].category,comparison);
-  assert.equal(view.refs[1].selected,true);
   await action('slotCategory',{index:2,category:comparison});
+  await action('setSlotRefs',{index:2,refIds:[refId]});
   proposed = '机身配色';
   const form = new FormData();
   form.set('revision',view.revision);
@@ -423,6 +574,7 @@ test('逐图确认、改稿和归档可独立于文字流程，已确认的原�
   assert.equal(view.ownPhotos.length,11);
   assert.equal((await (await fetch(url)).json()).ownPhotos.length,11);
   const [removedPhoto, ...remainingPhotos] = view.ownPhotos;
+  assert.equal((await fetch(origin+removedPhoto)).status,200);
   await action('deletePhoto',{url:removedPhoto});
   assert.deepEqual(view.ownPhotos,remainingPhotos);
   assert.equal(view.ownPhoto,remainingPhotos[0]);
@@ -472,7 +624,7 @@ test('逐图确认、改稿和归档可独立于文字流程，已确认的原�
   const libraryRef = view.refs.find(ref=>ref.libraryOnly);
   assert.deepEqual(Buffer.from(await (await fetch(origin+libraryRef.url)).arrayBuffer()),pixel);
   await action('archiveRef',{refId,category:comparison,archived:true});
-  assert.equal(view.refs[1].archived,true);
+  assert.equal(view.refs.find(r=>r.id===refId).archived,true);
   await action('slotCategory',{index:2,category:display},'blocked');
   await action('prompt',{index:2});
   await action('generate',{index:2,prompt:'白底，机位稍偏左'});
@@ -489,25 +641,31 @@ test('逐图确认、改稿和归档可独立于文字流程，已确认的原�
   assert.deepEqual(await readStudioImage(project.file,saved.imageStudio.slots[1].confirmedFile),pixel);
   assert.deepEqual(Buffer.from(await (await fetch(origin+view.slots[1].preview)).arrayBuffer()),pixel);
   const beforeDuplicates = version;
+  // Switch slot 3 to the comparison category first, then give it one of its own references.
+  await action('slotCategory',{index:3,category:comparison});
+  await action('setSlotRefs',{index:3,refIds:[refId]});
   // Rewording the same topic, a model-reported synonym, and exhaustion must all stop before rendering.
-  await action('prompt',{index:3,category:comparison,prompt:'改一下配色图的背景'},'blocked');
-  assert.equal((await (await fetch(url)).json()).slots[2].category,display);
+  await action('prompt',{index:3,prompt:'改一下配色图的背景'},'blocked');
+  assert.equal((await (await fetch(url)).json()).slots[2].category,comparison);
   proposed = '黑色与银色外观';
   conflict = 2;
-  await action('prompt',{index:3,category:comparison,prompt:'换种说法对比外观配色'},'blocked');
+  await action('prompt',{index:3,prompt:'换种说法对比外观配色'},'blocked');
   assert.ok(plans.at(-1).priorSlots.some(prior => prior.index===2 && prior.topic==='机身配色'));
   conflict = 0;
   proposed = '';
-  await action('prompt',{index:3,category:comparison,prompt:'没有独立维度'},'blocked');
+  await action('prompt',{index:3,prompt:'没有独立维度'},'blocked');
   assert.equal(version,beforeDuplicates);
 
   proposed = '机身尺寸';
-  await action('prompt',{index:3,category:comparison});
+  await action('prompt',{index:3});
   assert.equal(view.slots[2].category,comparison);
-  assert.deepEqual(view.slots[2].refs,[refId]);
+  assert.deepEqual(view.slots[2].selectedRefs,[refId]);
   await action('slotCategory',{index:3,category:display});
   assert.ok(!view.slots[2].prompt && !view.slots[2].preview);
   await action('slotCategory',{index:3,category:comparison});
+  // The category sets the default gallery filter. An explicit selection stays on its slot.
+  assert.deepEqual((await (await fetch(url)).json()).slots[2].selectedRefs,[refId]);
+  await action('setSlotRefs',{index:3,refIds:[refId]});
   await action('prompt',{index:3});
   await action('generate',{index:3,prompt:'对比时采用同一尺度'});
   proposed = '机身配色';
@@ -535,7 +693,7 @@ test('逐图确认、改稿和归档可独立于文字流程，已确认的原�
   await action('confirm',{index:3},422);
   await action('archiveSlot',{index:2,archived:false});
   await action('archiveRef',{refId,category:comparison,archived:false});
-  assert.ok(!view.refs[1].archived && !view.slots[1].archived);
+  assert.ok(!view.refs.find(r=>r.id===refId).archived && !view.slots[1].archived);
   await assert.rejects(access(imageDirectory),{code:'ENOENT'});
   for (const directory of workingDirs) await assert.rejects(access(directory),{code:'ENOENT'});
 });
@@ -586,7 +744,6 @@ test('图库分批识别，断点续分保留手调分类与选用状态', async
   }
   assert.equal(view.refs.length,14);
   const manual = view.refs[0].id;
-  await action('setReference',{refId:manual,category:experience,selected:false});
   const classification = action('classify',{refIds:view.refs.slice(1,13).map(ref=>ref.id)});
   await analyzing.promise;
   try {
@@ -607,29 +764,28 @@ test('图库分批识别，断点续分保留手调分类与选用状态', async
   assert.ok(!batches[0].includes(manual));
   const [unreadable,uncertain]=batches[0];
   const saved = await reload();
-  assert.equal(saved.refs.find(ref=>ref.id===unreadable).readError,'图库连接已关闭');
-  assert.equal(saved.refs.find(ref=>ref.id===uncertain).classificationError,'逐张复核仍未给出有效类别');
-  const fresh = saved.refs.filter(ref=>!ref.category && !ref.readError && !ref.classificationError).map(ref=>ref.id);
+  assert.match(saved.refs.find(ref=>ref.id===unreadable).classifyError,/图库连接已关闭/);
+  assert.match(saved.refs.find(ref=>ref.id===uncertain).classifyError,/逐张复核仍未给出有效类别/);
+  const fresh = saved.refs.filter(ref=>!ref.classified).map(ref=>ref.id);
   nextFailure=Object.assign(Error('模型未登录'),{status:401,partialClassifications:[{id:fresh[0],category:display}]});
   await action('classify',{refIds:fresh.slice(0,4)},false);
   view = await reload();
   assert.equal(view.refs.find(ref=>ref.id===fresh[0]).category,display);
   assert.equal(view.refs.find(ref=>ref.id===fresh[1]).category,'');
-  assert.equal(view.refs.find(ref=>ref.id===fresh[1]).classificationError,undefined);
   nextFailure=Error('模型连接失败');
   await action('classify',{},false);
   assert.deepEqual(await (await fetch(url+'/activity')).json(),{activity:null});
   assert.deepEqual((await reload()).refs,view.refs);
-  while (view.refs.some(ref=>!ref.category)) await action('classify');
+  while (view.refs.some(ref=>!ref.classified)) await action('classify');
   assert.ok(batches.every(ids=>ids.length<=4));
-  assert.ok(view.refs.every(ref=>!ref.readError && !ref.classificationError));
-  assert.ok(view.refs.every(ref => ref.id===manual ? ref.category==='主图' && !ref.selected : ref.category===display && ref.selected));
+  assert.ok(view.refs.every(ref=>!ref.classifyError));
+  assert.ok(view.refs.every(ref => ref.id===manual ? ref.category==='主图' : ref.category===display));
 });
 
 test('老项目已确认图可读回，缺失的主题记录仍以历史提示词和实际图片参与判重', async t=>{
   const root = await mkdtemp(join(tmpdir(),'wb-studio-legacy-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
-  const book = await createProject({projectsDir:root,name:'存量项目',market:'br',category:'MLB5412',price:120});
+  const book = await createProjectWithListing({projectsDir:root,name:'存量项目',market:'br',category:'MLB5412',price:120});
   const category = '产品对比';
   const name = 'old-confirmed.png', prompt = '左右比较安装底座的连接方式';
   const slots = Array.from({length:9},(_,i)=>({index:i+1,category:'产品对比图',refs:[],prompt:''}));
@@ -676,9 +832,11 @@ test('老项目已确认图可读回，缺失的主题记录仍以历史提示�
     if (response.ok) view = body;
     return {status:response.status,body};
   }
-  const select = await action('setReference',{refId:view.refs[1].id,category,selected:true});
+  const select = await action('setReferenceCategories',{choices:[{refId:view.refs[1].id,category}]});
   assert.equal(select.status,200,JSON.stringify(select.body));
-  assert.equal(view.slots[1].category,'产品展示');
+  const pick = await action('setSlotRefs',{index:2,refIds:[view.refs[1].id]});
+  assert.equal(pick.status,200,JSON.stringify(pick.body));
+  assert.equal(view.slots[1].category,'产品对比');
   const duplicate = await action('prompt',{index:2,category,prompt:'不同角度展示底座的固定方法'});
   assert.ok([409,422].includes(duplicate.status),JSON.stringify(duplicate.body));
   assert.equal(renders,0);

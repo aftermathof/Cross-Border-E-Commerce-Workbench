@@ -80,12 +80,14 @@ test('搜帖用本批有效竞品和产品体验拟词，旧批次、废弃采�
       {batch:'current',kind:'reviewTheme',text:'interpretação do modelo'}
     ]
   };
-  let context;
+  let context, receivedPrompt;
   const ask=async prompt=>{
+    receivedPrompt=prompt;
     context=JSON.parse(prompt.split('\n').at(-1));
     return {local:'sutiã',Reddit:'alças soltam quando danço'};
   };
   const terms=await sceneSearchTerms({...project,batch:'current'},ask,sheets);
+  assert.doesNotMatch(receivedPrompt,/割草机器人|Ego Lite/u);
   assert.deepEqual(context.competitors,[{title:'Sutiã esportivo',use:'Treino'}]);
   assert.deepEqual(context.buyerQuotes,['Durante a dança ajusto as alças.','Uso sob a fantasia.']);
   assert.deepEqual(terms.Reddit,['sutiã','alças soltam quando danço']);

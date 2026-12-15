@@ -1,3 +1,5 @@
+import { createProject, commitProject } from '../../lib/project-workbook.js';
+
 export function exampleTerm(term, overrides = {}) {
   return { term, zh: '吹风机', intent: '品类主体', fit: '可采用', layer: '核心',
     searchIntent: '寻找吹风用的机器',
@@ -40,4 +42,14 @@ export function exampleMapping(feature, proof) {
   return { needType: '痛点', painpoint: '选购时难以判断' + feature + '是否适用',
     userQuestion: '如何确认' + feature + '？', questionSource: '归纳问题', decisionStage: '规格',
     evidenceType: '数据', proof, keywords: [], imageModule: '规格说明图，标注' + proof };
+}
+
+export async function createProjectWithListing(options) {
+  const book = await createProject(options);
+  const checked = {status:'confirmed',inputs:[]};
+  const row = (text,zh) => ({id:'current',text,zh});
+  return commitProject(book.file,{expectedRevision:book.revision,
+    stages:{keywords:checked,title:checked,selling:checked,points:checked,description:checked},
+    append:{标题:[row(options.name,options.name)],五点:[row('Uso do produto','商品使用')],
+      详细描述:[row('Informações do produto','商品介绍')]}});
 }

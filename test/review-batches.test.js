@@ -26,15 +26,15 @@ test('不同商品限量并行，同批失败时保存成功项，重试和编�
     checkpoints, saveBatches:async rows => { checkpoints.push(...rows); }
   });
   await assert.rejects(run(source), /断开/);
-  assert.equal(checkpoints.length, 1);
+  assert.equal(checkpoints.length, 2);
   const plan = await planReviewBatches(source,'sample',checkpoints);
   assert.equal(plan.reviewCount,3);
-  assert.deepEqual(plan.batches.map(b=>Boolean(b.previous)),[true,false,false]);
-  assert.equal(peak, 2);
+  assert.deepEqual(plan.batches.map(b=>Boolean(b.previous)),[true,false,true]);
+  assert.equal(peak, 3);
   fail = false;
   calls.length = 0;
   const resumed = await run(source);
-  assert.deepEqual(calls, ['B','C']);
+  assert.deepEqual(calls, ['B']);
   assert.deepEqual(resumed.map(row=>row.reviewIds), [['A'],['B'],['C']]);
   calls.length = 0;
   assert.deepEqual(await run(source), resumed);

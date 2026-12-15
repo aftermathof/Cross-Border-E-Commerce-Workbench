@@ -1,14 +1,22 @@
 import { photoButton } from './competitor-panel.js';
 import { confirmAction } from './confirmation-dialog.js';
-import { forgetReferenceSelection, referenceSelection } from './reference-selection.js';
 
-import { imageCategories as categories, preferredReferences, slotCategory, isLibraryReference } from './image-categories.js';
+import {
+  imageCategories as categories, slotPreset, slotReferences,
+  MAX_SLOT_REFERENCES, photoRoleLabels, photoRoles, categoryGuide, refsClaimedByOthers
+} from './image-categories.js';
+
 const inFlight = new Map();
 const progress = {
-  classify: '正在按画面分类', setReferences: '正在保存参考图选择', prompt: '正在拟写中文提示词', optimize: '正在优化提示词', generate: '正在生成预览',
+  classify: '正在为参考图分类',
+  setReferenceCategory: '正在保存参考图分类', setReferenceCategories: '正在保存参考图分类',
+  prompt: '正在生成中文提示词', optimize: '正在优化提示词', generate: '正在生成预览',
   confirm: '正在确认图片', finish: '正在结束生图', resume: '正在恢复生图',
-  archiveRef: '正在更新竞品图片库', archiveSlot: '正在更新成品图片库', upload: '正在保存本品实拍', deletePhoto: '正在删除本品实拍'
+  archiveRef: '正在更新竞品图片库', archiveSlot: '正在更新成品图片库',
+  upload: '正在保存本品实拍', deletePhoto: '正在删除本品实拍',
+  setPhotoRole: '正在更新实拍角色', setSlotRefs: '正在更新本图参考图'
 };
+
 function node(tag, value, className) {
   const item = document.createElement(tag);
   if (value !== undefined) item.textContent = value;
@@ -26,6 +34,30 @@ function link(label, href) {
   anchor.href = href;
   return anchor;
 }
+function option(value, label) {
+  const item = node('option', label);
+  item.value = value;
+  return item;
+}
+function readDraft(key) {
+  try { return JSON.parse(localStorage.getItem(key)); }
+  catch { return null; }
+}
+function hasConfirmedImage(slot) {
+  return Boolean(slot.confirmed || slot.confirmedPreview);
+}
+// A saved category already means classified: older servers omit the flag, so never lose progress over it.
+const isClassified = ref => ref.classified ?? Boolean(ref.category);
+
+const draftPrefixFor = id => 'workbench.image-draft.' + encodeURIComponent(id) + '/';
+export function clearImageDrafts(id) {
+  const prefix = draftPrefixFor(id);
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith(prefix)) localStorage.removeItem(key);
+  }
+  for (const name of ['active','group']) sessionStorage.removeItem(prefix + name);
+}
+
 function projectList(content, projects) {
   if (!projects.length) {
     const empty = node('section', undefined, 'panel');
@@ -47,29 +79,6 @@ function projectList(content, projects) {
   content.append(gallery);
 }
 
-function readDraft(key) {
-  try { return JSON.parse(localStorage.getItem(key)); }
-  catch { return null; }
-}
-function option(value, label) {
-  const item = node('option', label);
-  item.value = value;
-  return item;
-}
-function hasConfirmedImage(slot) {
-  return Boolean(slot.confirmed || slot.confirmedPreview);
-}
-
-const draftPrefixFor = id => 'workbench.image-draft.' + encodeURIComponent(id) + '/';
-export function clearImageDrafts(id) {
-  forgetReferenceSelection(id);
-  const prefix = draftPrefixFor(id);
-  for (const key of Object.keys(localStorage)) {
-    if (key.startsWith(prefix)) localStorage.removeItem(key);
-  }
-  sessionStorage.removeItem(prefix + 'active');
-}
-
 export async function renderImageWorkbench({ id, content, actions, status, api, post, isCurrent, setProjectName, listProjects }) {
   status.textContent = id ? '正在读取生图项目' : '正在读取项目列表';
   if (!id) {
@@ -87,10 +96,9 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
   const back = link('切换项目', '#images');
   actions.append(back);
   const previous = inFlight.get(id);
-  const selection = referenceSelection(id,api,post,endpoint);
   let state;
   try {
-    state = previous ? previous.snapshot() : selection.book || await api(metadata);
+    state = previous ? previous.snapshot() : await api(metadata);
   } catch (error) {
     if (error.status !== 404) throw error;
     const projectExists = (await api('projects')).some(project => project.id === id);
@@ -104,72 +112,56 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
   status.textContent = '';
   let active = Number(sessionStorage.getItem(activeKey));
   if (!state.slots.some(slot => slot.index === active)) active = state.slots.find(slot => !slot.confirmed)?.index || 1;
-  let refsOpen = true;
   let source = 'all';
-  let group = state.refs.some(ref => ref.category) ? effectiveSlot(selectedSlot()).category : '';
+  // The chosen bucket survives a refresh, like the active slot.
+  const groupKey = draftPrefix + 'group';
+  const savedGroup = sessionStorage.getItem(groupKey);
+  let group = savedGroup === null ? '' : savedGroup;
+  let groupTouched = savedGroup !== null;
+  let wallScroll = 0;
+  let pickFor = null; // slot index currently choosing its references in the gallery
   let galleryMessage = '';
   let photoMessage = '';
   let busy = false;
   let classifying = false;
   let activity = null;
   let operationStart = 0;
+  let classifyStart = 0;
   let watcher = 0;
   let message = '';
-  let wallScroll = 0;
-  let syncEditor = () => {};
-  const visibleChoices = () => state.refs.map(ref => selection.apply(ref));
-  const matchesSource = ref => source === 'all' || (source === 'library' ? isLibraryReference(ref) : !ref.libraryOnly);
-  selection.book = state;
-  selection.notify = (saved, rebuild = false) => {
-    if (!isCurrent()) return;
-    if (saved) state = saved;
-    if (rebuild) render();
-    else syncSelection();
+  // Light edits are written one at a time, behind the paint, so a click never waits on a save.
+  let saveQueue = Promise.resolve();
+  const enqueue = task => {
+    const run = saveQueue.then(task);
+    saveQueue = run.catch(() => {});
+    return run;
   };
 
-  function syncSelection() {
-    const refs = visibleChoices();
-    const inventory = refs.filter(matchesSource);
-    for (const filter of content.querySelectorAll('[data-ref-filter]')) {
-      const type = filter.dataset.refFilter;
-      const members = inventory.filter(ref => (ref.category || '') === type);
-      const selected = members.filter(ref => ref.selected).length;
-      filter.textContent = (type || '待分类') + '（' + (type ? selected + ' / ' : '') + members.length + '）';
-      filter.title = type ? '已选 ' + selected + ' 张，共 ' + members.length + ' 张' : '待分类的参考图';
-    }
-    const notice = content.querySelector('.image-selection-notice');
-    if (notice) {
-      notice.textContent = selection.error ? '参考图选择尚未保存。' + selection.error :
-        selection.count ? (state.finished ? '恢复生图后将保存参考图选择。' : '正在后台保存参考图选择…') : '';
-      content.querySelector('.image-selection-retry').hidden = !selection.error;
-    }
-    syncEditor();
-  }
-  function editChoice(refId, patch) {
-    if (busy || state.finished) return;
-    selection.edit(state,refId,patch);
-    if (patch.category !== undefined) render();
-    else syncSelection();
-  }
+  const matchesSource = ref => source === 'all' || (source === 'library' ? Boolean(ref.libraryOnly || ref.archived) : !ref.libraryOnly);
 
   function updateProgress() {
     const meter = content.querySelector('.image-classification-progress');
     if (!meter) return;
-    const saved = state.refs.filter(ref => ref.category).length;
-    const batch = classifying ? activity : null;
     const total = state.refs.length;
-    const classified = Math.min(total, Math.max(saved, (batch?.baseClassified ?? saved) + (batch?.classified || 0)));
+    const saved = state.refs.filter(isClassified).length;
+    const remaining = total - saved;
+    const batch = classifying && remaining > 0 ? activity : null;
+    // The bar counts only images the workbook already holds. Judged-but-unsaved rows from the running
+    // batch stay inside the stage line, so a full bar always means the save finished.
+    const classified = saved;
     meter.querySelector('progress').value = classified;
-    meter.querySelector('.image-classification-count').textContent = '已分类 ' + classified + ' / ' + total + ' 张，剩余 ' + (total - classified) + ' 张';
+    meter.querySelector('.image-classification-count').textContent = '已分类 ' + classified + ' / ' + total + ' 张，剩余 ' + remaining + ' 张';
+    const elapsed = Math.max(0, Math.floor((Date.now() - (classifyStart || operationStart)) / 1000));
     let stage = '';
-    if (classifying) {
-      if (batch?.phase === 'reading') stage = '正在读取参考图，本批已读取 ' + batch.loaded + ' / ' + batch.total + ' 张';
-      else if (batch?.phase === 'analyzing') stage = '模型正在判断 ' + batch.groupSize + ' 张，本批已处理 ' + batch.processed + ' / ' + batch.total + ' 张';
-      else if (batch?.phase === 'saving') stage = '正在保存分类';
+    if (classifying && batch) {
+      if (batch.phase === 'reading') stage = '正在读取参考图，本批已读取 ' + batch.loaded + ' / ' + batch.total + ' 张';
+      else if (batch.phase === 'analyzing') stage = '模型正在判断 ' + batch.groupSize + ' 张，本批已处理 ' + batch.processed + ' / ' + batch.total + ' 张';
+      else if (batch.phase === 'saving') stage = '正在保存分类';
       else stage = '正在准备分类';
-      if (batch?.failed) stage += '，本批有 ' + batch.failed + ' 张保留为待分类';
-      const start = batch?.phaseStartedAt || batch?.startedAt || operationStart;
-      stage += ' · 已用 ' + Math.max(0, Math.floor((Date.now() - start) / 1000)) + ' 秒';
+      if (batch.failed) stage += '，本批有 ' + batch.failed + ' 张保留为待分类';
+      stage += ' · 已用 ' + elapsed + ' 秒';
+    } else if (classifying && remaining) {
+      stage = '正在准备分类 · 已用 ' + elapsed + ' 秒';
     }
     meter.querySelector('.image-classification-stage').textContent = stage;
   }
@@ -179,7 +171,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     const token = ++watcher;
     const reconnecting = '进度暂时无法读取，正在重新连接。';
     let lastMessage = status.textContent;
-    let lastSavedCount = state.refs.filter(ref => ref.category).length;
+    let lastSavedCount = state.refs.filter(isClassified).length;
     while (isCurrent() && token === watcher) {
       try {
         const current = await readActivity();
@@ -215,98 +207,233 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     const category = localStorage.getItem(draftPrefix + slot.index + '/type');
     if (state.finished || slot.index === 1 || hasConfirmedImage(slot) ||
         !categories.slice(1).includes(category) || category === slot.category) return slot;
-    return {index:slot.index, category, prompt:''};
-  }
-  function refreshSlot(focusSelector) {
-    const panel = content.querySelector('.image-studio');
-    const top = panel.getBoundingClientRect().top;
-    const slot = effectiveSlot(selectedSlot());
-    if (group !== slot.category) {
-      group = slot.category;
-      wallScroll = 0;
-      renderReferences(content.querySelector('.image-references'));
-    }
-    renderStudio(panel);
-    content.querySelector(focusSelector)?.focus({preventScroll:true});
-    window.scrollBy({top:content.querySelector('.image-studio').getBoundingClientRect().top - top,behavior:'instant'});
+    return {...slot, category, prompt:'', preview:'', topic:'', evidence:''};
   }
   function selectSlot(index, focusSelector) {
     active = index;
     sessionStorage.setItem(activeKey, String(index));
     message = '';
-    refreshSlot(focusSelector);
+    if (pickFor) {
+      pickFor = index;
+      group = effectiveSlot(selectedSlot()).category;
+      groupTouched = true;
+    }
+    render();
+    content.querySelector(focusSelector)?.focus({preventScroll:true});
   }
   const textDraftKey = slot => draftPrefix + slot.index + '/' + slot.category;
-  function legacyDraft(slot) {
-    const saved = readDraft(draftPrefix + slot.index);
-    const category = saved?.category ? slotCategory(saved.category,slot.index) : selectedSlot().category;
-    return category === slot.category ? saved : null;
-  }
   function draftFor(slot) {
-    const saved = !state.finished && (readDraft(textDraftKey(slot)) || legacyDraft(slot));
+    const saved = !state.finished && readDraft(textDraftKey(slot));
     const draft = saved || {};
     return {
-      prompt:draft.promptZh ?? draft.prompt ?? slot.prompt ?? '',
-      suggestion:draft.suggestion || ''
+      prompt: draft.prompt ?? slot.prompt ?? '',
+      suggestion: draft.suggestion || '',
+      secondaryRefFocus: slot.selectedRefs?.[1] && (draft.secondaryRefId === undefined || draft.secondaryRefId === slot.selectedRefs[1])
+        ? draft.secondaryRefFocus ?? slot.secondaryRefFocus ?? '' : slot.secondaryRefFocus || ''
     };
   }
   function saveDraft(slot, draft) {
     const key = textDraftKey(slot);
-    if (legacyDraft(slot)) localStorage.removeItem(draftPrefix + slot.index);
-    if (draft.prompt !== (slot.prompt || '') || draft.suggestion)
-      localStorage.setItem(key, JSON.stringify({...draft, category:slot.category}));
+    if (draft.prompt !== (slot.prompt || '') || draft.suggestion || draft.secondaryRefFocus !== (slot.secondaryRefFocus || ''))
+      localStorage.setItem(key, JSON.stringify({...draft, category:slot.category, secondaryRefId:slot.selectedRefs?.[1] || null}));
     else localStorage.removeItem(key);
   }
+
   async function classify() {
     const skipped = new Set();
-    const pending = () => state.refs.filter(ref => !ref.category && !skipped.has(ref.id));
+    const pending = () => state.refs.filter(ref => !isClassified(ref) && !skipped.has(ref.id));
+    const postBatch = async refIds => {
+      for (let busyWaits = 0, retries = 0;;) {
+        try {
+          return await post(endpoint, {action:'classify', refIds, revision:state.revision});
+        } catch (error) {
+          if (error.status !== 409) throw error;
+          if (/正在处理图片/u.test(error.message)) {
+            if (busyWaits++ >= 120) throw Error('项目长时间被其他分类任务占用，请稍后重新进入项目。');
+            await new Promise(resolve => setTimeout(resolve, 1000));
+            activity = await readActivity().catch(() => null);
+          } else if (retries++ >= 5) throw error;
+          state = await api(metadata);
+          updateProgress();
+        }
+      }
+    };
     let remaining = pending();
     while (remaining.length && isCurrent()) {
+      // The elapsed clock runs for the whole run: starting the next batch must not reset it.
       activity = null;
-      operationStart = Date.now();
       updateProgress();
-      const refIds = remaining.slice(0,4).map(ref=>ref.id);
-      state = await post(endpoint, {action:'classify', refIds, revision:state.revision});
+      const refIds = remaining.slice(0,4).map(ref => ref.id);
+      state = await postBatch(refIds);
       for (const ref of state.refs) {
-        if (refIds.includes(ref.id) && !ref.category && (ref.readError || ref.classificationError)) skipped.add(ref.id);
+        if (refIds.includes(ref.id) && !isClassified(ref)) skipped.add(ref.id);
       }
       const next = pending();
       if (next.length >= remaining.length) throw Error('本批未能归类。');
       remaining = next;
       if (remaining.length && isCurrent()) render();
     }
-    if (!remaining.length && !group) group = effectiveSlot(selectedSlot()).category;
     return state;
   }
+
+  // 选用/取消/设为主 is local-first: the click paints at once and the save runs behind it.
+  // Every round trip re-reads and rewrites the workbook (seconds), so waiting would freeze the page.
+  // Rapid clicks collapse into the fewest possible writes: one in flight, newest choice after it.
+  const pendingRefs = new Map();
+  function showSlotRefs(index, refIds) {
+    const slot = state.slots.find(item => item.index === index);
+    if (!slot) return;
+    if ((slot.selectedRefs || []).length === refIds.length && refIds.every((refId,i) => refId === slot.selectedRefs[i])) return;
+    if (slot.selectedRefs?.[1] !== refIds[1]) slot.secondaryRefFocus = '';
+    slot.selectedRefs = [...refIds];
+    slot.preview = '';
+    slot.confirmed = false;
+  }
+  function applySlotRefs(index, refIds) {
+    const slot = state.slots.find(item => item.index === index);
+    if (!slot || busy || state.finished) return;
+    // Bind existing local notes, including older stored drafts, to the actual secondary image.
+    if (slot.selectedRefs?.[1] !== refIds[1]) {
+      for (const category of categories) {
+        const key = textDraftKey({index, category});
+        const draft = readDraft(key);
+        if (draft && draft.secondaryRefId === undefined) {
+          draft.secondaryRefId = slot.selectedRefs?.[1] || null;
+          localStorage.setItem(key, JSON.stringify(draft));
+        }
+      }
+    }
+    const choice = {refIds};
+    pendingRefs.set(index, choice);
+    galleryMessage = '';
+    message = '';
+    render();
+    choice.saved = enqueue(async () => {
+      if (pendingRefs.get(index) !== choice) return;
+      try {
+        state = await post(endpoint, {action:'setSlotRefs', index, refIds, revision:state.revision});
+      } catch (error) {
+        choice.error = Error('第 ' + index + ' 张参考图未保存。' + error.message);
+        galleryMessage = choice.error.message;
+        try { state = await api(metadata); } catch { /* show the write error below */ }
+      } finally {
+        if (pendingRefs.get(index) === choice) pendingRefs.delete(index);
+        if (isCurrent()) render();
+      }
+    });
+  }
+
+  // Edits the user just made but the server has not acknowledged yet. They are re-applied after
+  // every render, so a slow save can never visually undo a newer click.
+  const localCategories = new Map();
+  const localRoles = new Map();
+  let categoryBatch;
+  function applyOverrides() {
+    for (const [index, choice] of pendingRefs) showSlotRefs(index, choice.refIds);
+    for (const [refId, category] of localCategories) {
+      const ref = state.refs.find(item => item.id === refId);
+      if (ref) { ref.category = category; ref.classified = true; delete ref.classifyError; }
+    }
+    for (const [url, role] of localRoles) {
+      const name = state.ownPhotoItems?.find(item => item.url === url)?.name;
+      if (!name) continue;
+      if (role) (state.ownPhotoMeta ||= {})[name] = {role};
+      else delete (state.ownPhotoMeta || {})[name];
+      const item = state.ownPhotoItems.find(item => item.url === url);
+      if (item) item.role = role;
+    }
+  }
+
+  async function saveEdit(action, data, applyLocal, focusKey) {
+    if (!isCurrent()) return;
+    applyLocal();
+    if (action === 'setReferenceCategory') localCategories.set(data.refId, data.category);
+    if (action === 'setPhotoRole') localRoles.set(data.url, data.role);
+    render();
+    const changingCategory = action === 'setReferenceCategory';
+    if (changingCategory && categoryBatch) {
+      categoryBatch.set(data.refId, data.category);
+      return;
+    }
+    if (changingCategory) categoryBatch = new Map([[data.refId, data.category]]);
+    await enqueue(async () => {
+      let payload = {...data, action};
+      if (changingCategory) {
+        await new Promise(resolve => setTimeout(resolve, 400));
+        const choices = [...categoryBatch].map(([refId, category]) => ({refId, category}));
+        categoryBatch = null;
+        payload = {action:'setReferenceCategories', choices};
+      }
+      for (let attempt = 0; ; attempt++) {
+        try {
+          state = await post(endpoint, {...payload, revision:state.revision});
+          break;
+        } catch (error) {
+          if (error.status === 409 && /正在处理图片/u.test(error.message) && attempt < 30) {
+            await new Promise(resolve => setTimeout(resolve, 800));
+            continue;
+          }
+          if (changingCategory) galleryMessage = error.message;
+          else photoMessage = error.message;
+          try { state = await api(metadata); } catch { /* keep the write error visible */ }
+          break;
+        }
+      }
+      if (changingCategory) {
+        for (const {refId, category} of payload.choices)
+          if (localCategories.get(refId) === category) localCategories.delete(refId);
+      } else if (localRoles.get(data.url) === data.role) localRoles.delete(data.url);
+      if (isCurrent()) {
+        render();
+        if (focusKey) content.querySelector('[data-focus="' + CSS.escape(focusKey) + '"]')?.focus({preventScroll:true});
+      }
+    });
+  }
+
   async function mutate(action, data = {}, opener, upload) {
     if (busy || !isCurrent()) return;
     busy = true;
     classifying = action === 'classify';
     operationStart = Date.now();
+    if (classifying) classifyStart = operationStart;
     const focusKey = opener?.dataset.focus;
     const savesSlot = ['prompt', 'optimize', 'generate'].includes(action);
     const slot = savesSlot && effectiveSlot(selectedSlot());
     const key = savesSlot ? textDraftKey(slot) : null;
     const typeKey = savesSlot && draftPrefix + slot.index + '/type';
-    const legacyKey = savesSlot && legacyDraft(slot) && draftPrefix + slot.index;
-    const legacySnapshot = legacyKey && localStorage.getItem(legacyKey);
-    const inGallery = ['classify','archiveRef'].includes(action);
-    const inPhotos = action === 'upload' || action === 'deletePhoto';
+    const inGallery = ['classify','archiveRef','setReferenceCategory','setReferenceCategories'].includes(action);
+    const inPhotos = ['upload','deletePhoto','setPhotoRole'].includes(action);
     const snapshot = key && localStorage.getItem(key);
+    const submittedDraft = savesSlot && draftFor(slot);
+    const choice = pendingRefs.get(data.index);
     status.textContent = '';
     const notice = content.querySelector(inPhotos ? '.product-photos .image-feedback' : inGallery ? '.image-gallery-status' : '.image-studio .image-feedback');
-    notice.textContent = progress[action] + '…';
-    if (opener?.tagName === 'BUTTON' && action !== 'deletePhoto') opener.textContent = progress[action] + '…';
+    if (notice) notice.textContent = progress[action] + '…';
     disablePendingControls();
     const request = (async () => {
-      if (action === 'resume') await selection.running?.catch(() => {});
-      else if (selection.count || selection.running) state = await selection.flush();
-      return action === 'classify' ? classify() : upload ? upload() : post(endpoint, {
+      if (action === 'resume') await inFlight.get(id)?.request?.catch(() => {});
+      // Queue behind any pending light edit so the two never fight over the same revision.
+      if (choice) {
+        await choice.saved;
+        if (choice.error) throw choice.error;
+      }
+      return enqueue(async () => action === 'classify' ? classify() : upload ? upload() : post(endpoint, {
         ...data, ...(savesSlot ? {category:slot.category} : {}), action, revision:state.revision
-      });
+      }));
     })().then(result => {
-      if (key && snapshot === localStorage.getItem(key)) localStorage.removeItem(key);
-      if (legacyKey && localStorage.getItem(legacyKey) === legacySnapshot) localStorage.removeItem(legacyKey);
+      if (key) {
+        if (snapshot === localStorage.getItem(key)) localStorage.removeItem(key);
+        else {
+          const savedSlot = result.slots.find(item => item.index === slot.index);
+          const edited = draftFor(slot);
+          saveDraft(savedSlot, {
+            prompt:edited.prompt === submittedDraft.prompt ? savedSlot.prompt : edited.prompt,
+            suggestion:edited.suggestion === submittedDraft.suggestion ? '' : edited.suggestion,
+            secondaryRefFocus:edited.secondaryRefFocus === submittedDraft.secondaryRefFocus
+              ? savedSlot.secondaryRefFocus || '' : edited.secondaryRefFocus
+          });
+        }
+      }
       if (typeKey && localStorage.getItem(typeKey) === slot.category) localStorage.removeItem(typeKey);
       return result;
     });
@@ -326,10 +453,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
           if (error.status === 409) message += ' 已读取最新项目，可以核对后重试。';
         } catch (refreshError) { message += ' ' + refreshError.message; }
       }
-      if (inPhotos) {
-        photoMessage = message;
-        message = '';
-      }
+      if (inPhotos) { photoMessage = message; message = ''; }
       if (inGallery) {
         galleryMessage = action === 'classify' ? '自动分类已暂停。' + message + ' 重新进入项目会从未分类图片继续。' : message;
         message = '';
@@ -347,152 +471,228 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       }
     }
   }
+
   function disablePendingControls() {
+    // Prompt boxes stay editable while a生成 runs: only submitting again is blocked.
+    // Editing (even another slot's text) never touches the running request.
     for (const control of content.querySelectorAll('[data-focus],input[type=file]')) {
+      const editable = control.tagName === 'TEXTAREA' ||
+        (control.closest('.image-editor') && ['INPUT','SELECT'].includes(control.tagName) &&
+         !['derive','suggest','generate','confirm','finish','goto-refs'].includes(control.dataset.focus));
+      if (editable) continue;
       if (control.dataset.focus !== 'slot-category' || !classifying) control.disabled = true;
     }
-    if (!classifying) for (const input of content.querySelectorAll('.image-editor textarea')) input.readOnly = true;
     for (const control of actions.querySelectorAll('button')) control.disabled = true;
   }
+
   function startClassification() {
-    if (!state.finished && state.refs.some(ref => !ref.category)) void mutate('classify');
+    if (state.finished) return;
+    if (!state.refs.some(ref => !isClassified(ref))) return;
+    if (inFlight.get(id)?.action === 'classify') return;
+    void mutate('classify');
   }
   function resumeWork() {
-    if (!state.finished && selection.count && !selection.running) {
-      selection.book = state;
-      void selection.flush().catch(() => {});
-    }
     startClassification();
   }
+
   function archive(action, item, title) {
     const verb = item.archived ? '出库' : '入库';
-    const target = action === 'archiveRef' ? {refId:item.id, category:item.category} : {index:item.index};
+    const target = action === 'archiveRef' ? {refId:item.id} : {index:item.index};
     const opener = button(verb, async () => {
       const accepted = await confirmAction({
         action: verb, subject: title, getOpener: () => opener,
         question: item.archived ? '从品类图片库移除这张图片？' : action === 'archiveRef' ?
           '将这张图片存入当前品类的「' + item.category + '」参考图库？' : '将这张图片存入当前市场和末级类目的图片库？'
       });
-      if (accepted) await mutate(action, {
-        ...target, archived: !item.archived
-      }, opener);
+      if (accepted) await mutate(action, {...target, archived: !item.archived}, opener);
     });
     opener.dataset.focus = action + '-' + (item.id || item.index);
     opener.setAttribute('aria-label', title + verb);
     return opener;
   }
-  function renderReferences(previous) {
-    const references = node('details', undefined, 'panel image-references competitor-panel');
-    references.open = refsOpen;
-    references.ontoggle = () => { if (references.isConnected) refsOpen = references.open; };
-    references.append(node('summary', '参考图片（' + state.refs.length + '）'));
-    const refs = visibleChoices();
-    const pending = refs.filter(ref => !ref.category).length;
-    if (!pending && !group) group = effectiveSlot(selectedSlot()).category;
+
+  // Gallery: classification only. No global checkboxes, no tags.
+  function renderReferences() {
+    const panel = node('details', undefined, 'panel image-references competitor-panel');
+    panel.open = true;
+    panel.append(node('summary', '参考图片（' + state.refs.length + '）'));
     if (!state.refs.length) {
-      references.append(node('p', '当前项目和案例库暂无可用参考图。', 'muted'));
-      if (previous) previous.replaceWith(references);
-      else content.append(references);
-      return references;
+      panel.append(node('p', '当前项目和案例库暂无可用参考图。', 'muted'));
+      content.append(panel);
+      return panel;
     }
     const toolbar = node('div', undefined, 'actions image-gallery-controls');
-    if (state.refs.some(isLibraryReference)) {
+    if (state.refs.some(ref => ref.libraryOnly)) {
       const label = node('label', undefined, 'image-ref-target');
       const select = node('select');
       select.setAttribute('aria-label','图片来源');
       select.append(option('all','全部来源'), option('current','当前竞品'), option('library','案例库'));
       select.value = source;
-      select.onchange = () => {
-        source = select.value;
-        render();
-        content.querySelector('[aria-label="图片来源"]').focus({preventScroll:true});
-        content.querySelector('.image-wall').scrollTop = 0;
-      };
+      select.onchange = () => { source = select.value; render(); };
       label.append(node('span','图片来源'), select);
       toolbar.append(label);
     } else source = 'all';
-    toolbar.append(node('span','本图参考同类已勾选的图片，优先借鉴案例库图片的构图。','muted'));
+    toolbar.append(node('span', '这里只做初步分类（主图 / 产品展示 / 产品对比 / 用户体验）。要给某张图位选参考图，点下方「为本图选择」。', 'muted'));
+
+    // Per-slot picking happens here, not in the slot editor, and never touches other slots.
+    const picker = node('div', undefined, 'gallery-slot-picker');
+    const slotButtons = node('div', undefined, 'actions gallery-slot-buttons');
+    for (const item of state.slots) {
+      const preset = slotPreset(item.index, effectiveSlot(item).category);
+      const count = (item.selectedRefs || []).length;
+      const btn = button(`${item.index}. ${preset.title}（已选 ${count}）`, () => {
+        pickFor = pickFor === item.index ? null : item.index;
+        // Opening a slot only starts on its default type; every other tab stays usable.
+        if (pickFor) {
+          active = pickFor;
+          sessionStorage.setItem(activeKey, String(active));
+          group = effectiveSlot(item).category;
+          groupTouched = true;
+          message = '';
+        }
+        render();
+        content.querySelector('.image-references')?.setAttribute('open','');
+        content.querySelector('[data-ref-pick="' + item.index + '"]')?.focus({preventScroll:true});
+      });
+      btn.dataset.refPick = String(item.index);
+      btn.setAttribute('aria-pressed', String(pickFor === item.index));
+      if (pickFor === item.index) btn.classList.add('is-active');
+      slotButtons.append(btn);
+    }
+    picker.append(node('strong', '为本图选择参考图'), slotButtons);
+    const activeSlot = pickFor ? effectiveSlot(selectedSlot()) : null;
+    if (activeSlot) {
+      picker.append(node('p',
+        `正在为第 ${activeSlot.index} 张 · ${slotPreset(activeSlot.index, activeSlot.category).title} 选择（当前类型「${activeSlot.category}」，下方任何分类都可以选用）：本图最多 2 张，第 1 张为主参考。`,
+        'gallery-pick-hint'));
+    }
+    toolbar.append(picker);
+
     const filters = node('div', undefined, 'image-group-filters');
     filters.setAttribute('role','group');
     filters.setAttribute('aria-label','参考图分类');
-    const inventory = refs.filter(matchesSource);
-    for (const category of pending ? [...categories, ''] : categories) {
-      const filter = button('', () => {
-        group = category;
+    // The slot's type never locks the board: it only decides the starting tab.
+    // Board-style buckets: 未分类 first, then one tab per category, each showing its own count.
+    const pickedSource = state.refs.filter(matchesSource);
+    const pendingCount = pickedSource.filter(ref => !isClassified(ref)).length;
+    // Nothing left to classify: open the active slot's own bucket instead of an empty list.
+    if (!groupTouched && !pendingCount) {
+      group = effectiveSlot(selectedSlot()).category;
+      groupTouched = true;
+    }
+    // 未分类 goes last: the classified buckets are what you browse, pending is the tail.
+    const buckets = [...categories.map(type =>
+      [type, type, pickedSource.filter(ref => isClassified(ref) && ref.category === type).length]),
+      ['', '未分类', pendingCount]];
+    if (!buckets.some(([value]) => value === group)) group = '';
+    for (const [value, label, count] of buckets) {
+      const filter = button(label + '（' + count + '）', () => {
+        group = value;
+        groupTouched = true;
+        sessionStorage.setItem(groupKey, value);
+        // Switching tabs only changes what is browsed; the target slot stays open.
         render();
-        content.querySelector('.image-group-filters [aria-pressed=true]').focus({preventScroll:true});
+        content.querySelector('.image-group-filters [aria-pressed="true"]')?.focus({preventScroll:true});
         content.querySelector('.image-wall').scrollTop = 0;
       });
-      filter.setAttribute('aria-pressed', String(group === category));
-      filter.dataset.refFilter = category;
+      filter.setAttribute('aria-pressed', String(group === value));
+      filter.dataset.refFilter = value;
       filters.append(filter);
     }
-    const unreadable = state.refs.filter(ref=>!ref.category && ref.readError).length;
-    const uncertain = state.refs.filter(ref=>!ref.category && ref.classificationError).length;
+
+    const unreadable = state.refs.filter(ref => !isClassified(ref) && ref.classifyError && /读取/u.test(ref.classifyError)).length;
+    const uncertain = state.refs.filter(ref => !isClassified(ref) && ref.classifyError && /复核/u.test(ref.classifyError)).length;
     const issues = [];
     if (unreadable) issues.push(unreadable + ' 张参考图暂时读不到');
     if (uncertain) issues.push(uncertain + ' 张模型复核后仍未确定类别');
-    const summary = issues.length ? issues.join('，') + '。在「待分类」可查看原因或手动选类，重新进入会自动重试。' : '';
-    const feedback = node('p',[galleryMessage,summary].filter(Boolean).join(' '),'image-gallery-status image-feedback');
+    const feedback = node('p',[galleryMessage, issues.length ? issues.join('，') + '。重新进入会自动重试。' : ''].filter(Boolean).join(' '),'image-gallery-status image-feedback');
     feedback.setAttribute('role','status');
-    const selectionNotice = node('span',undefined,'image-selection-notice');
-    selectionNotice.setAttribute('role','status');
-    const retry = button('重试保存',() => selection.flush().catch(() => {}),'image-selection-retry');
-    retry.hidden = !selection.error;
-    retry.dataset.focus = 'retry-selections';
+
     const meter = node('div', undefined, 'image-classification-progress');
     const bar = node('progress');
     bar.max = state.refs.length;
     bar.setAttribute('aria-label','参考图分类进度');
     meter.append(node('span',undefined,'image-classification-count'), bar, node('span',undefined,'image-classification-stage'));
+
     const wall = node('div', undefined, 'competitor-gallery image-wall');
-    const visible = inventory.filter(ref => (ref.category || '') === group);
-    visible.forEach((ref, i) => {
+    const pickingSlot = pickFor ? state.slots.find(slot => slot.index === pickFor) : null;
+    const claimed = pickingSlot ? refsClaimedByOthers(state.slots, pickingSlot.index) : new Set();
+    const chosenIds = pickingSlot ? (pickingSlot.selectedRefs || []) : [];
+    let inventory = state.refs.filter(matchesSource);
+    // The visible tab decides the list, even while picking for a slot: no category is locked.
+    inventory = inventory.filter(ref => group ? ref.category === group : !isClassified(ref));
+    inventory.forEach((ref, i) => {
       const name = (ref.libraryOnly ? '案例库图片 ' : '竞品图片 ') + (i + 1);
       const cell = node('div', undefined, 'competitor-card image-ref');
       const media = photoButton(ref.url, name, {local:ref.url.startsWith('/')});
-      const tools = node('div', undefined, 'image-ref-tools');
       const category = node('select');
-      category.setAttribute('aria-label',name + '的分类');
-      if (!ref.category) category.append(option('','选择分类'));
-      const allowedTypes = ref.galleryPosition === 1 ? categories.slice(0,1) : ref.galleryPosition > 1 ? categories.slice(1) : categories;
-      for (const type of allowedTypes) category.append(option(type,type));
+      category.setAttribute('aria-label', name + '的分类');
+      if (!isClassified(ref)) category.append(option('', '选择分类'));
+      const allowed = ref.galleryPosition === 1 ? categories.slice(0,1) : categories.slice(1);
+      for (const type of allowed) category.append(option(type, type));
       category.value = ref.category || '';
       category.disabled = state.finished || ref.galleryPosition === 1;
       category.dataset.focus = 'category-' + ref.id;
-      category.onchange = () => editChoice(ref.id,{category:category.value});
-      const choice = node('label', undefined, 'image-ref-choice');
-      const pick = node('input');
-      pick.type = 'checkbox';
-      pick.checked = ref.selected !== false;
-      pick.onchange = () => editChoice(ref.id,{selected:pick.checked});
-      pick.setAttribute('aria-label', '选用' + name);
-      pick.dataset.focus = 'pick-' + ref.id;
-      pick.disabled = state.finished || !ref.category;
-      choice.append(pick, node('span','选用'));
-      tools.append(choice);
-      if (!ref.libraryOnly) {
-        const store = archive('archiveRef',ref,name);
-        store.disabled = !ref.category && !ref.archived;
+      category.onchange = () => {
+        const value = category.value;
+        if (!value) return;
+        void saveEdit('setReferenceCategory', {refId:ref.id, category:value}, () => {
+          ref.category = value;
+          ref.classified = true;
+          delete ref.classifyError;
+          galleryMessage = '';
+        }, 'category-' + ref.id);
+      };
+      const tools = node('div', undefined, 'image-ref-tools');
+      if (pickingSlot) {
+        const pos = chosenIds.indexOf(ref.id);
+        const taken = pos < 0 && claimed.has(ref.id);
+        const label = pos === 0 ? '主参考 #1' : pos === 1 ? '次参考 #2' : taken ? '已被其他图位选用' : '选用';
+        const pick = button(pos >= 0 ? '取消' : label, () => {
+          const next = [...chosenIds];
+          if (pos >= 0) next.splice(pos, 1);
+          else {
+            if (next.length >= MAX_SLOT_REFERENCES) {
+              galleryMessage = `本图最多选用 ${MAX_SLOT_REFERENCES} 张参考图，请先取消一张。`;
+              render();
+              return;
+            }
+            next.push(ref.id);
+          }
+          galleryMessage = '';
+          applySlotRefs(pickingSlot.index, next);
+        }, pos >= 0 ? 'primary' : '');
+        pick.disabled = state.finished || taken || (pos < 0 && chosenIds.length >= MAX_SLOT_REFERENCES);
+        // Promotion to primary lives under the chosen references in the studio, not here.
+        pick.dataset.focus = 'gallery-pick-' + ref.id;
+        tools.append(pick);
+      }
+      if (!ref.libraryOnly || ref.archived) {
+        const store = archive('archiveRef', ref, name);
+        store.disabled = !isClassified(ref) && !ref.archived;
         tools.append(store);
       }
-      cell.append(media, category, tools);
-      if (!ref.category && ref.readError) cell.append(node('small','图片读取失败：' + ref.readError));
-      if (!ref.category && ref.classificationError) cell.append(node('small','待复核：' + ref.classificationError));
+      cell.append(media, category);
+      if (pickingSlot && chosenIds.includes(ref.id)) cell.classList.add('is-picked');
+      if (ref.classifyError) cell.append(node('small', ref.classifyError));
+      if (tools.childElementCount) cell.append(tools);
       wall.append(cell);
     });
-    if (!visible.length) wall.append(node('p', '此分类和来源下暂无参考图。', 'muted'));
-    references.append(meter, toolbar, filters, feedback, selectionNotice, retry, wall);
-    if (previous) previous.replaceWith(references);
-    else content.append(references);
+    if (!inventory.length) wall.append(node('p', (group ? '「' + group + '」' : '「未分类」') + '下暂无参考图。', 'muted'));
+    panel.append(meter, toolbar, filters, feedback, wall);
+    content.append(panel);
     wall.scrollTop = wallScroll;
-    return references;
+    return panel;
   }
+
   function renderOwnPhotos() {
     const section = node('section', undefined, 'panel product-photos');
     const heading = node('div', undefined, 'panel-heading');
     const group = node('div', undefined, 'actions');
     const photos = state.ownPhotos ?? (state.ownPhoto ? [state.ownPhoto] : []);
+    const photoItems = Array.isArray(state.ownPhotoItems) && state.ownPhotoItems.length === photos.length
+      ? state.ownPhotoItems
+      : photos.map(url => ({url, role:''}));
     const file = node('input');
     file.type = 'file';
     file.multiple = true;
@@ -507,30 +707,47 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       for (const photo of file.files) data.append('photo', photo);
       data.set('mode','append');
       void mutate('upload', {}, choose, () => {
-        data.set('revision',state.revision);
+        data.set('revision', state.revision);
         return api(endpoint + '/product-photo', {method:'POST', body:data});
       });
     };
     group.append(file, choose);
-    heading.append(node('h2', '产品图片'),group);
+    heading.append(node('h2', '产品图片'), group);
     const feedback = node('p', photoMessage, 'image-feedback');
     feedback.setAttribute('role','status');
     const gallery = node('div', undefined, 'product-photo-grid');
-    for (const [i,url] of photos.entries()) {
+    for (const [i, itemData] of photoItems.entries()) {
+      const url = itemData.url;
       const item = node('div', undefined, 'product-photo-item');
-      const label = '本品实拍 ' + (i+1);
-      const open = photoButton(url,label,{local:true});
+      const label = '本品实拍 ' + (i + 1);
+      const open = photoButton(url, label, {local:true});
       const remove = button('×', () => mutate('deletePhoto',{url},remove), 'product-photo-delete');
       remove.setAttribute('aria-label','删除' + label);
-      remove.title = remove.getAttribute('aria-label');
       remove.dataset.focus = 'delete-photo-' + url;
       remove.disabled = state.finished;
-      item.append(open,remove);
+      const roleSelect = node('select', undefined, 'product-photo-role');
+      roleSelect.setAttribute('aria-label', label + '角色');
+      roleSelect.append(option('', '未标角色（自动）'));
+      for (const roleKey of photoRoles) roleSelect.append(option(roleKey, photoRoleLabels[roleKey]));
+      roleSelect.value = itemData.role || '';
+      roleSelect.disabled = state.finished;
+      roleSelect.dataset.focus = 'photo-role-' + url;
+      roleSelect.onchange = () => {
+        const role = roleSelect.value;
+        void saveEdit('setPhotoRole', {url, role}, () => {
+          itemData.role = role;
+          if (role) (state.ownPhotoMeta ||= {})[itemData.name] = {role};
+          else delete (state.ownPhotoMeta || {})[itemData.name];
+          photoMessage = '';
+        }, 'photo-role-' + url);
+      };
+      item.append(open, remove, roleSelect);
       gallery.append(item);
     }
-    section.append(heading,feedback,gallery);
+    section.append(heading, feedback, gallery);
     content.append(section);
   }
+
   let packing = false;
   let downloadNotice = '';
   function syncDownload() {
@@ -541,7 +758,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
   }
   async function downloadConfirmed() {
     if (packing) return;
-    const slots = state.slots.filter(hasConfirmedImage).sort((a,b) => a.index-b.index);
+    const slots = state.slots.filter(hasConfirmedImage).sort((a,b) => a.index - b.index);
     packing = true;
     downloadNotice = '正在打包…';
     syncDownload();
@@ -553,8 +770,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
         const mime = response.headers.get('content-type')?.split(';')[0];
         if (!response.ok || !['image/png','image/jpeg'].includes(mime))
           throw Error('第 ' + slot.index + ' 张原图读取失败，请重试。');
-        zip.file(String(slot.index).padStart(2,'0') + '-' + slot.category +
-          (mime === 'image/png' ? '.png' : '.jpg'), await response.arrayBuffer());
+        zip.file(String(slot.index).padStart(2,'0') + '-' + slot.category + (mime === 'image/png' ? '.png' : '.jpg'), await response.arrayBuffer());
       }
       const blob = await zip.generateAsync({type:'blob'});
       if (!isCurrent()) return;
@@ -565,7 +781,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       document.body.append(anchor);
       anchor.click();
       anchor.remove();
-      setTimeout(() => URL.revokeObjectURL(url),60000);
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
       downloadNotice = '';
     } catch (error) {
       downloadNotice = error.message;
@@ -574,10 +790,12 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       if (isCurrent()) syncDownload();
     }
   }
+
   function render() {
     const position = {top:window.scrollY,left:window.scrollX,behavior:'instant'};
-    const oldWall = content.querySelector('.image-wall');
-    if (oldWall) wallScroll = oldWall.scrollTop;
+    wallScroll = content.querySelector('.image-wall')?.scrollTop ?? wallScroll;
+    // Unacknowledged clicks stay visible no matter which server snapshot render() is given.
+    applyOverrides();
     setProjectName(state.projectName || id);
     content.replaceChildren();
     actions.replaceChildren(back);
@@ -586,17 +804,24 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     renderStudio();
     window.scrollTo(position);
   }
-  function renderStudio(previous) {
+
+  function renderStudio() {
     const slot = effectiveSlot(selectedSlot());
+    const preset = slotPreset(slot.index, slot.category);
     const confirmed = state.slots.filter(hasConfirmedImage).length;
-    const blocker = state.slots.find(previous => previous.index < active && !hasConfirmedImage(previous));
+    const totalSlots = state.slots.length;
     const draft = draftFor(slot);
     const panel = node('section', undefined, 'panel image-studio');
     const heading = node('div', undefined, 'panel-heading');
     const description = node('div');
-    description.append(node('h2', '生成图片'), node('p', (state.finished ? '已结束 · ' : '') + '已确认 ' + confirmed + ' / 9 张', 'muted'));
+    description.append(node('h2', '生成图片'), node('p', (state.finished ? '已结束 · ' : '') + '已确认 ' + confirmed + ' / ' + totalSlots + ' 张', 'muted'));
     heading.append(description);
     panel.append(heading);
+
+    const feedback = node('p', message, 'image-feedback');
+    feedback.setAttribute('role', 'status');
+    panel.append(feedback);
+
     const rail = node('div', undefined, 'image-slots');
     rail.setAttribute('role', 'group');
     rail.setAttribute('aria-label', '选择图位');
@@ -604,31 +829,91 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       const pick = button('第 ' + item.index + ' 张' + (hasConfirmedImage(item) ? ' ✓' : ''), () =>
         selectSlot(item.index, '.image-slots [aria-pressed="true"]'));
       pick.setAttribute('aria-pressed', String(item.index === active));
-      pick.title = effectiveSlot(item).category + (hasConfirmedImage(item) ? ' · 有已确认图' : '');
+      const displayed = effectiveSlot(item);
+      pick.title = slotPreset(item.index, displayed.category).title + '（' + displayed.category + '）';
       rail.append(pick);
     }
-    const feedback = node('p', message, 'image-feedback');
-    feedback.setAttribute('role', 'status');
-    panel.append(rail, feedback);
+    panel.append(rail);
+
     const pair = node('div', undefined, 'image-pair');
     const editor = node('div', undefined, 'image-editor');
+
     const type = node('select');
     type.setAttribute('aria-label','本张图片类型');
     const slotTypes = slot.index === 1 ? categories.slice(0,1) : categories.slice(1);
-    for (const category of slotTypes) type.append(option(category,category));
+    for (const category of slotTypes) type.append(option(category, category));
     type.value = slot.category;
     type.disabled = slot.index === 1 || state.finished || hasConfirmedImage(slot);
     type.dataset.focus = 'slot-category';
     type.onchange = () => {
       const key = draftPrefix + active + '/type';
       if (type.value === selectedSlot().category) localStorage.removeItem(key);
-      else localStorage.setItem(key,type.value);
+      else localStorage.setItem(key, type.value);
       message = '';
-      refreshSlot('[data-focus="slot-category"]');
+      if (pickFor === active) group = type.value;
+      render();
     };
     const typeField = node('label', undefined, 'field image-type-field');
-    typeField.append(node('span','本张图片类型'),type);
-    editor.append(node('h3', '第 ' + active + ' 张'), typeField);
+    typeField.append(node('span','本张图片类型'), type);
+    editor.append(node('h3', '第 ' + active + ' 张 · ' + preset.title), node('p', '参考规则：' + preset.summary, 'muted slot-preset-hint'), typeField);
+
+    // The slot itself holds no picker: it only shows what is already chosen and links upward.
+    const chosen = slotReferences(slot, state.refs);
+    const chosenIds = chosen.map(ref => ref.id);
+    const picker = node('div', undefined, 'slot-ref-picker');
+    const pickerHead = node('div', undefined, 'slot-ref-picker-head');
+    pickerHead.append(node('strong', `本图参考图（已选 ${chosenIds.length} / ${MAX_SLOT_REFERENCES}）`));
+    const jump = button('去上方选择参考图', () => {
+      pickFor = active;
+      group = slot.category;
+      groupTouched = true;
+      // Opening the gallery panel is what the jump asks for; the panel is always mounted.
+      render();
+      const panel = content.querySelector('.image-references');
+      panel?.setAttribute('open', '');
+      panel?.scrollIntoView({block:'start'});
+      content.querySelector('[data-ref-pick="' + active + '"]')?.focus({preventScroll:true});
+    }, 'primary');
+    jump.dataset.focus = 'goto-refs';
+    pickerHead.append(jump);
+    picker.append(pickerHead);
+    if (!chosen.length) {
+      picker.append(node('p', '还没有为本图选择参考图。点上面的按钮回到参考图片区，只为本图勾选 1–2 张。', 'muted'));
+    } else {
+      const strip = node('div', undefined, 'slot-ref-strip');
+      chosen.forEach((ref, idx) => {
+        const card = node('div', undefined, 'slot-ref-card ' + (idx === 0 ? 'is-primary' : 'is-secondary'));
+        const img = node('img');
+        img.src = ref.url;
+        img.alt = idx === 0 ? '主参考' : '次参考';
+        const roleTag = node('span', idx === 0 ? '主参考 #1' : '次参考 #2', 'image-tag-pill ' + (idx === 0 ? 'tag-high' : ''));
+        card.append(img, roleTag);
+        if (idx === 1) {
+          const promote = button('设为主', () => {
+            const next = [ref.id, ...chosenIds.filter(id => id !== ref.id)].slice(0, MAX_SLOT_REFERENCES);
+            applySlotRefs(slot.index, next);
+          });
+          promote.disabled = state.finished;
+          promote.dataset.focus = 'promote-' + ref.id;
+          card.append(promote);
+        }
+        strip.append(card);
+      });
+      picker.append(strip);
+    }
+
+    const focusField = node('label', undefined, 'field');
+    const focusInput = node('input');
+    focusInput.type = 'text';
+    focusInput.maxLength = 1000;
+    focusInput.value = draft.secondaryRefFocus;
+    focusInput.readOnly = state.finished || chosenIds.length < 2;
+    focusInput.placeholder = '';
+    focusInput.dataset.focus = 'secondary-ref-focus';
+    focusInput.oninput = () => { draft.secondaryRefFocus = focusInput.value; saveDraft(slot, draft); sync(); };
+    focusField.append(node('span', '具体参考次图的点'), focusInput);
+    focusField.hidden = chosenIds.length < 2;
+
     function promptField(label, key, placeholder, rows) {
       const field = node('label', undefined, 'field');
       const input = node('textarea');
@@ -636,50 +921,42 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       input.placeholder = placeholder;
       input.readOnly = state.finished;
       input.rows = rows;
-      input.oninput = () => {
-        draft[key] = input.value;
-        saveDraft(slot,draft);
-        sync();
-      };
-      field.append(node('span',label),input);
+      input.dataset.draftKey = key;
+      input.oninput = () => { draft[key] = input.value; saveDraft(slot, draft); sync(); };
+      field.append(node('span', label), input);
       return field;
     }
+
     const composition = node('div', undefined, 'image-prompt-column');
-    composition.append(promptField('提示词','prompt','根据本类参考图反推中文提示词，也可以补充你的构图要求。',7));
-    const suggestion = promptField('优化建议','suggestion','',2);
-    const nav = node('div', undefined, 'actions');
-    const refsLink = button('', () => {
-      group = slot.category;
-      refsOpen = true;
-      source = 'all';
-      render();
-      const references = content.querySelector('.image-references');
-      references.querySelector('summary').focus();
-      references.scrollIntoView({block:'start'});
-    });
-    nav.append(refsLink);
+    composition.append(promptField('提示词', 'prompt', '', 7));
+
     const commands = node('div', undefined, 'actions');
-    const derive = button('反推提示词', () => mutate('prompt', {
-      index:active, prompt:draft.prompt, suggestion:draft.suggestion
+    const derive = button('生成提示词', () => mutate('prompt', {
+      index:active, prompt:draft.prompt, suggestion:draft.suggestion,
+      secondaryRefFocus: chosenIds.length > 1 ? draft.secondaryRefFocus : ''
     }, derive));
-    composition.append(derive);
     const suggest = button('按建议优化提示词', () => mutate('optimize', {
-      index:active, prompt:draft.prompt, suggestion:draft.suggestion
+      index:active, prompt:draft.prompt, suggestion:draft.suggestion,
+      secondaryRefFocus: chosenIds.length > 1 ? draft.secondaryRefFocus : ''
     }, suggest));
     const generate = button('确认提示词并生成图片', () => mutate('generate', {
-      index:active, prompt:draft.prompt, renderRevision:selectedSlot().renderRevision
+      index:active, prompt:draft.prompt,
+      secondaryRefFocus: chosenIds.length > 1 ? draft.secondaryRefFocus : '',
+      renderRevision:selectedSlot().renderRevision
     }, generate), 'primary');
     derive.dataset.focus = 'derive';
     suggest.dataset.focus = 'suggest';
     generate.dataset.focus = 'generate';
+    composition.append(derive);
+    const suggestion = promptField('优化建议', 'suggestion', '', 2);
     commands.append(suggest, generate);
-    editor.append(nav, composition, suggestion, commands);
+    editor.append(picker, focusField, composition, suggestion, commands);
+    if (state.listingBlock && !state.finished) editor.append(node('p', state.listingBlock, 'muted'));
 
     const preview = node('div', undefined, 'image-preview');
     const previewTitle = node('h3');
-    const label = '第 ' + active + ' 张预览';
     const shown = slot.preview || slot.confirmedPreview;
-    const frame = shown ? photoButton(shown, label, {local:true}) : node('div', '等待生成预览', 'image-placeholder');
+    const frame = shown ? photoButton(shown, '第 ' + active + ' 张预览', {local:true}) : node('div', '等待生成预览', 'image-placeholder');
     const approval = node('div', undefined, 'actions');
     const confirm = button('确认这张图', () => mutate('confirm', {index:active}, confirm), 'primary');
     confirm.dataset.focus = 'confirm';
@@ -687,8 +964,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     approval.append(confirm, inventory);
     if (slot.confirmed && active < state.slots.length)
       approval.append(button('下一张', () => selectSlot(active + 1, '.image-editor textarea')));
-    preview.append(previewTitle, frame);
-    preview.append(approval);
+    preview.append(previewTitle, frame, approval);
     if (slot.preview && slot.confirmedPreview && slot.preview !== slot.confirmedPreview) {
       const previous = node('div', undefined, 'image-own-photo actions');
       previous.append(photoButton(slot.confirmedPreview, '上次已确认图', {local:true}), node('span', '上次已确认', 'muted'));
@@ -696,61 +972,53 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     }
     pair.append(editor, preview);
     panel.append(pair);
-    const footer = node('div',undefined,'actions image-studio-footer');
-    const finish = button(state.finished ? '恢复生图' : confirmed === 9 ? '完成生图' : '提前结束生图', () =>
+
+    const finish = button(state.finished ? '恢复生图' : confirmed === totalSlots ? '完成生图' : '提前结束生图', () =>
       mutate(state.finished ? 'resume' : 'finish', {}, finish));
     finish.dataset.focus = 'finish';
     finish.disabled = !state.finished && !confirmed;
-    if (finish.disabled) finish.title = '确认至少一张图片后可以结束生图';
 
-
-    if (confirmed && (state.finished || confirmed === 9)) {
-      const pack = button('打包下载图片 ZIP',downloadConfirmed);
+    if (confirmed && (state.finished || confirmed === totalSlots)) {
+      const footer = node('div',undefined,'actions image-studio-footer');
+      const pack = button('打包下载图片 ZIP', downloadConfirmed);
       pack.dataset.imageDownload = '';
       const notice = node('span',undefined,'muted');
       notice.dataset.downloadNotice = '';
       notice.setAttribute('role','status');
-      footer.append(pack,notice);
+      footer.append(pack, notice);
       panel.append(footer);
     }
-    if (blocker && !state.finished) editor.append(node('p', '确认第 ' + blocker.index + ' 张后，可继续生成这个图位。', 'muted'));
+
     function sync() {
-      const changed = draft.prompt !== (slot.prompt || '') || Boolean(draft.suggestion);
-      const effectiveRefs = preferredReferences(visibleChoices(),slot.category);
-      const selected = effectiveRefs.length;
-      const libraryCount = effectiveRefs.filter(isLibraryReference).length;
-      const currentCount = selected - libraryCount;
-      if (libraryCount && currentCount) {
-        refsLink.textContent = `本图采用 ${selected} 张参考图（案例库 ${libraryCount} 张，当前竞品 ${currentCount} 张）`;
-      } else {
-        refsLink.textContent = selected ? '本图采用' + (libraryCount ? '案例库' : '当前竞品') + ' ' + selected + ' 张参考图' : '为本类选择参考图';
-      }
-      const locked = busy || state.finished || Boolean(blocker);
+      const changed = draft.prompt !== (slot.prompt || '') || Boolean(draft.suggestion) ||
+        (chosenIds.length > 1 && draft.secondaryRefFocus !== (slot.secondaryRefFocus || ''));
+      const locked = busy || state.finished;
+      const writingLocked = locked || Boolean(state.listingBlock);
       const hasPrompt = Boolean(draft.prompt.trim());
       const hasSuggestion = Boolean(draft.suggestion.trim());
-      derive.disabled = locked || !selected || (Boolean(slot.prompt?.trim()) && hasPrompt && hasSuggestion);
-      suggest.disabled = locked || !hasPrompt || !hasSuggestion;
-      generate.disabled = locked || !hasPrompt;
-      confirm.disabled = busy || state.finished || Boolean(blocker) || !slot.preview || changed || slot.confirmed;
+      derive.disabled = writingLocked || !chosenIds.length || (Boolean(slot.prompt?.trim()) && hasPrompt && hasSuggestion);
+      derive.title = state.listingBlock || (!chosenIds.length ? '请先在本图选择 1–2 张参考图' : '');
+      suggest.disabled = writingLocked || !hasPrompt || !hasSuggestion;
+      generate.disabled = writingLocked || !hasPrompt;
+      confirm.disabled = busy || state.finished || !slot.preview || changed || slot.confirmed;
       confirm.textContent = slot.confirmed && !changed ? '已确认' : '确认这张图';
       inventory.disabled = busy || (!slot.archived && (!slot.confirmed || changed));
       previewTitle.textContent = !slot.preview && slot.confirmedPreview ? '上次已确认图' :
         changed && slot.preview ? '当前预览 · 草稿有修改' : slot.confirmed ? '已确认预览' : '预览';
+      focusField.hidden = chosenIds.length < 2;
+      focusInput.readOnly = state.finished || chosenIds.length < 2;
     }
-    if (previous) {
-      content.querySelector('[data-focus="finish"]').replaceWith(finish);
-      previous.replaceWith(panel);
-    } else content.append(panel,finish);
+    content.append(panel, finish);
     syncDownload();
-    syncEditor = sync;
-    syncSelection();
+    sync();
     if (busy) disablePendingControls();
     updateProgress();
   }
-  // Render the saved gallery before waiting for any outstanding image/model work.
+
   busy = true;
   classifying = previous?.action === 'classify';
   operationStart = previous?.startedAt || Date.now();
+  classifyStart = operationStart;
   render();
   try {
     if (previous) {
@@ -758,14 +1026,12 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       if (classifying) void watchActivity();
       state = await previous.request;
     } else {
-      activity = await readActivity().catch(error => {
-        if (error.status !== 404) throw error;
-        return null;
-      });
+      activity = await readActivity().catch(error => { if (error.status !== 404) throw error; return null; });
       if (!isCurrent()) return;
-      if (activity && !(activity.action === 'setReferences' && selection.running)) {
+      if (activity) {
         classifying = activity.action === 'classify';
         operationStart = activity.startedAt;
+        classifyStart = operationStart;
         status.textContent = (progress[activity.action] || '正在处理上一次操作') + '，可以继续查看项目。';
         render();
         if (!await watchActivity(true)) return;
