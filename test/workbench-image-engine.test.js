@@ -144,13 +144,14 @@ test('image bytes are decoded, preserved for JPEG and PNG, and normalized withou
 
 test('reference downloads reject non-market URLs before a request is sent', async () => {
   for (const url of ['http://http2.mlstatic.com/a.jpg', 'https://mlstatic.com.example.org/x',
+    'https://media-amazon.com.example.org/x',
     'https://user:password@mlstatic.com/x', 'https://localhost/x','https://mlstatic.com:9000/x']) {
-    await assert.rejects(readReferenceImage(url), /美客多静态图库/u);
+    await assert.rejects(readReferenceImage(url), /美客多或 Amazon 静态图库/u);
   }
 });
 
 test('a CDN connection reset retries the same reference once; a missing, oversized or off-site image does not', async t => {
-  const source = 'https://http2.mlstatic.com/source.webp';
+  const source = 'https://m.media-amazon.com/images/I/source.webp';
   const get = t.mock.method(globalThis,'fetch',async () => { throw new TypeError('fetch failed'); });
   const retry = t.mock.fn(async url => { assert.equal(url.href,source); return Buffer.from('restored'); });
   assert.equal((await downloadReferenceBytes(source,retry)).toString(),'restored');
@@ -159,12 +160,16 @@ test('a CDN connection reset retries the same reference once; a missing, oversiz
   for (const [response,message] of [
     [new Response(null,{status:404}),/HTTP 404/u],
     [new Response('x',{headers:{'content-length':String(8*1024*1024+1)}}),/超过 8 MB/u],
-    [Response.redirect('https://example.org/other.webp'),/美客多静态图库/u],
+    [Response.redirect('https://example.org/other.webp'),/美客多或 Amazon 静态图库/u],
   ]) {
     get.mock.mockImplementation(async () => response);
     await assert.rejects(downloadReferenceBytes(source,retry),message);
   }
   assert.equal(retry.mock.callCount(),1);
+  const target = 'https://images-na.ssl-images-amazon.com/images/I/source.webp';
+  get.mock.mockImplementation(async url => url.href === source
+    ? Response.redirect(target) : new Response(url.href));
+  assert.equal((await downloadReferenceBytes(source,retry)).toString(),target);
 });
 
 test('a render quota fallback receives the edited prompt and own photo and saves one verified project PNG', async () => {

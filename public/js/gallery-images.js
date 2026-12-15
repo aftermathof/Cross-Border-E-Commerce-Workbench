@@ -1,10 +1,20 @@
+const amazonCdn = /(?:^|\.)(?:media-amazon|(?:ssl-)?images-amazon)\.com$/i;
+const mercadoCdn = /(?:^|\.)mlstatic\.com$/i;
+
+export function galleryImagePlatform(url) {
+  if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
+  if (mercadoCdn.test(url.hostname)) return 'mercadolibre';
+  if (amazonCdn.test(url.hostname)) return 'amazon-us';
+  return '';
+}
+
 function imageKey(value) {
   const url = new URL(value);
-  if (/(?:^|\.)(?:media-amazon|(?:ssl-)?images-amazon)\.com$/i.test(url.hostname)) {
+  if (amazonCdn.test(url.hostname)) {
     const asset = url.pathname.match(/\/images\/I\/([^/._]+)(?:\.(?:_[^/]+_|[^/]*PKplay-button[^/]*))?\.(?:jpe?g|png|webp|avif)$/i);
     if (asset) return 'amazon:' + asset[1];
   }
-  if (/(?:^|\.)mlstatic\.com$/i.test(url.hostname)) {
+  if (mercadoCdn.test(url.hostname)) {
     const asset = url.pathname.match(/(?:^|[_/])(\d+-ML[A-Z]\d+_\d{6})[-.]/i);
     if (asset) return 'mercado:' + asset[1];
   }

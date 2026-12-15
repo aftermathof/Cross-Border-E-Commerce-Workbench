@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { galleryImagePlatform } from '../../../public/js/gallery-images.js';
 
 const MAX_DOWNLOAD = 8 * 1024 * 1024;
 const MAX_LOCAL = 32 * 1024 * 1024;
@@ -38,11 +39,11 @@ function runBytes(command, args, input, maxBuffer, timeout) {
   });
 }
 
-function mercadoUrl(value) {
+function referenceUrl(value) {
   let url;
   try { url = new URL(value); } catch { throw Error('参考图链接无效。'); }
-  if (url.protocol !== 'https:' || url.username || url.password || url.port || !/(^|\.)mlstatic\.com$/iu.test(url.hostname)) {
-    throw Error('参考图须来自美客多静态图库的 HTTPS 链接。');
+  if (!galleryImagePlatform(url)) {
+    throw Error('参考图须来自美客多或 Amazon 静态图库的 HTTPS 链接。');
   }
   return url;
 }
@@ -54,7 +55,7 @@ function httpError(status) {
 async function windowsDownload(url) {
   try {
     return await runBytes('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-      windowsScript, '-ImageUrl', url.href, '-MercadoOnly'], undefined, MAX_DOWNLOAD + 1024, 20000);
+      windowsScript, '-ImageUrl', url.href], undefined, MAX_DOWNLOAD + 1024, 20000);
   } catch (error) {
     const status = /^CDN_HTTP_(\d+)$/u.exec(error.message);
     if (status) throw httpError(Number(status[1]));
@@ -74,7 +75,7 @@ async function nativeDownload(url) {
       await response.body?.cancel();
       const target = response.headers.get('location');
       if (!target) throw Error('图库跳转缺少目标链接。');
-      url = mercadoUrl(new URL(target, url));
+      url = referenceUrl(new URL(target, url));
       continue;
     }
     if (!response.ok || !response.body || Number(response.headers.get('content-length')) > MAX_DOWNLOAD) {
@@ -96,7 +97,7 @@ async function nativeDownload(url) {
 }
 
 export async function downloadReferenceBytes(value, secondAttempt = process.platform === 'win32' ? windowsDownload : nativeDownload) {
-  const url = mercadoUrl(value);
+  const url = referenceUrl(value);
   try {
     return await nativeDownload(url);
   } catch (error) {

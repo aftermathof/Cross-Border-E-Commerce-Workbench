@@ -17,25 +17,42 @@ const reviewPass = {sellingPoint:'与选题一致',scene:'符合项目',comparis
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADElEQVR4nGP8zwACAAYIAQFazwZIAAAAAElFTkSuQmCC','base64');
 const productPhoto = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGNkYGhgYGBgYgADAAWqAITDD4JjAAAAAElFTkSuQmCC','base64');
 
-test('从生图页面选主次参考、优化出图、确认并覆盖入库，刷新读回最新确认稿', {
+test('从生图页面选美客多和 Amazon 参考、优化出图并入库，刷新读回最新确认稿', {
   skip:process.env.WORKBENCH_EGO_TEST !== '1'
 }, async t => {
   const root = await mkdtemp(join(tmpdir(),'wb-image-flow-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
   const book = await createProjectWithListing({projectsDir:root,name:'生图验收',market:'br',category:'MLB5412',price:120});
-  const listings = ['MLB1234567890','MLB1234567891'].map((id,i)=>({
-    id,batch:book.project.batch,站点:'br',平台:'美客多',商品ID:id,标题:'参考 '+i,
-    链接:'https://produto.mercadolivre.com.br/MLB-'+id.slice(3)+'-exemplo',
-    主图及轮播图:['https://http2.mlstatic.com/cover-'+i+'.png']
-  }));
+  const mercadoCover = 'https://http2.mlstatic.com/cover.png';
+  const amazonCover = 'https://m.media-amazon.com/images/I/cover.jpg';
+  const amazonGallery = 'https://m.media-amazon.com/images/I/gallery.jpg';
+  const amazonUrl = 'https://www.amazon.com/dp/B012345678';
+  const listings = [
+    {id:'mercado',batch:book.project.batch,站点:'br',平台:'美客多',商品ID:'MLB1234567890',标题:'美客多参考',
+      链接:'https://produto.mercadolivre.com.br/MLB-1234567890-exemplo',主图及轮播图:[mercadoCover]},
+    {id:'amazon',batch:book.project.batch,站点:'US',平台:'Amazon',ASIN:'B012345678',标题:'Amazon 参考',
+      链接:amazonUrl,主图及轮播图:[amazonCover,amazonGallery,'https://m.media-amazon.com/images/I/gallery._AC_US100_.jpg',
+        'https://m.media-amazon.com/images/I/poster.jpg'],
+      视频封面:['https://m.media-amazon.com/images/I/poster.jpg'],
+      详情图:['https://m.media-amazon.com/images/I/detail.jpg'],
+      价格:30,币种:'USD',价格核对状态:'已核实',价格依据:'Amazon 官网',价格证据位置:amazonUrl}
+  ];
   await commitProject(book.file,{expectedRevision:book.revision,append:{官网竞品:listings}});
   const focus = '仅借次图底部留白';
   let renders = 0;
   const cases = (action,data)=>runCaseAction(action,data,{casesDir:join(root,'案例')});
   const imageEngine = {
+    async classifyReferences({references}) {
+      assert.deepEqual(references.map(ref=>ref.url),[amazonGallery]);
+      return references.map(ref=>({id:ref.id,category:'产品展示'}));
+    },
+    async readReferenceImage(url) {
+      assert.equal(url,amazonCover);
+      return pixel;
+    },
     async planTopic() { return {topic:'展示套装',evidence:'本品清单',conflictIndex:0}; },
     async derivePrompt({references,secondaryRefFocus}) {
-      assert.equal(references.length,2);
+      assert.deepEqual(references.map(ref=>ref.url),[mercadoCover,amazonCover]);
       assert.equal(secondaryRefFocus,focus);
       return {prompt:'白底拍摄套装'};
     },
@@ -56,13 +73,16 @@ test('从生图页面选主次参考、优化出图、确认并覆盖入库，�
   t.after(()=>browser.close());
   const page = await browser.newPage();
   await page.route('https://http2.mlstatic.com/**',route=>route.fulfill({contentType:'image/png',body:pixel}));
+  await page.route('https://m.media-amazon.com/**',route=>route.fulfill({contentType:'image/png',body:pixel}));
   const origin = 'http://127.0.0.1:'+server.address().port;
   await page.goto(origin+'/#images/'+encodeURIComponent(book.id));
   const button = name=>page.getByRole('button',{name,exact:true});
   const field = key=>page.locator('[data-draft-key="'+key+'"]');
+  await page.getByText('参考图片（3）',{exact:true}).waitFor();
   await button('去上方选择参考图').click();
-  await button('选用').first().click();
-  await button('选用').first().click();
+  const refCard = url=>page.locator('.image-ref').filter({has:page.locator('img[src="'+url+'"]')});
+  await refCard(mercadoCover).getByRole('button',{name:'选用',exact:true}).click();
+  await refCard(amazonCover).getByRole('button',{name:'选用',exact:true}).click();
   await page.getByLabel('具体参考次图的点').fill(focus);
   await button('生成提示词').click();
   await page.waitForFunction(()=>document.querySelector('[data-draft-key="prompt"]')?.value==='白底拍摄套装');
@@ -81,11 +101,24 @@ test('从生图页面选主次参考、优化出图、确认并覆盖入库，�
   await button('第 1 张 ✓').click();
   await button('第 1 张成品图出库').waitFor();
   assert.equal(await field('prompt').inputValue(),'更新版：镜头拉远');
-  const [record] = (await cases('list',{market:'br',categoryId:book.project.categoryId})).cases;
+  const scope = {market:'br',categoryId:book.project.categoryId};
+  const [record] = (await cases('list',scope)).cases;
   assert.equal(record.archivedImages.length,1);
   const [image] = record.archivedImages;
   const result = await cases('readCaseImage',{market:'br',categoryId:book.project.categoryId,caseId:record.id,imageKey:image.key});
   assert.deepEqual(Buffer.from(result.data,'base64'),productPhoto);
+  await button('去上方选择参考图').click();
+  await refCard(amazonCover).getByRole('button',{name:/入库/u}).click();
+  await button('确认入库').click();
+  await refCard(amazonCover).getByRole('button',{name:/出库/u}).waitFor();
+  const stored = (await cases('list',scope)).cases.find(item=>item.id==='amazon-us:B012345678');
+  assert.equal(stored.price,30);
+  assert.equal(stored.priceCurrency,'USD');
+  assert.equal(stored.archivedImages[0].source,amazonCover);
+  await refCard(amazonCover).getByRole('button',{name:/出库/u}).click();
+  await button('确认出库').click();
+  await refCard(amazonCover).getByRole('button',{name:/入库/u}).waitFor();
+  assert.equal((await cases('list',scope)).cases.some(item=>item.id===stored.id),false);
 });
 
 test('三栏确认后，生图工作台把成稿和本批调研交给选题与写词', async t => {
