@@ -2,7 +2,7 @@
 
 工作台用于美客多巴西站和墨西哥站的商品调研、双语文案和品类案例归档。每件本品用一本 Excel 保存资料、调研证据、采集断点和各版文案。
 
-![[mercadolibre-workbench-architecture.png]]
+![美客多工作台架构图](./mercadolibre-workbench-architecture.png)
 
 ## 启动
 
