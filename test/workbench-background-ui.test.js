@@ -41,7 +41,20 @@ test('删除立即隐藏，可切换和刷新，失败时恢复项目，成功�
   const context = await browser.newContext();
   const page = await context.newPage();
   const base = 'http://127.0.0.1:' + server.address().port;
+  const summaryReading = Promise.withResolvers(), releaseSummary = Promise.withResolvers();
+  await page.route('**/api/v2/projects/' + encodeURIComponent(project.id), async route => {
+    summaryReading.resolve();
+    await releaseSummary.promise;
+    await route.continue();
+  }, {times:1});
   await page.goto(base + '/#history');
+  try {
+    await summaryReading.promise;
+    await page.getByText('正在读取项目资料…',{exact:true}).waitFor();
+    assert.equal(await page.locator('.history-card:visible').count(),0);
+  } finally {
+    releaseSummary.resolve();
+  }
   const link = page.locator('.history-card').getByRole('heading').getByRole('link');
   await link.click();
   await page.getByRole('button', {name:'读入 Excel 修改'}).click();
@@ -75,7 +88,7 @@ test('删除立即隐藏，可切换和刷新，失败时恢复项目，成功�
   // Hold the submission itself to verify the UI also responds before the server accepts it.
   const studio = await context.newPage();
   await studio.goto(base + '/#images');
-  const studioProject = studio.getByRole('link', {name:new RegExp(project.id)});
+  const studioProject = studio.locator('.history-name[href="#images/' + encodeURIComponent(project.id) + '"]');
   await studioProject.waitFor();
   const draftKey = 'workbench.image-draft.' + encodeURIComponent(project.id) + '/1';
   await studio.evaluate(key => localStorage.setItem(key, JSON.stringify({prompt:'测试草稿'})), draftKey);

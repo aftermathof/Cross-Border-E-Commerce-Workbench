@@ -21,13 +21,15 @@ const slotsFixture = () => Array.from({ length: 9 }, (_, i) => ({
 }));
 const stageSeconds = page => page.$eval('.image-classification-stage', el => Number(/已用\s*(\d+)\s*秒/.exec(el.textContent || '')?.[1] ?? -1));
 
-test('生图项目卡片分别计数，保留上次确认稿，未确认预览不计入', {
+test('生图项目列表按名称和市场筛选，确认进度保留上次确认稿', {
   skip: process.env.WORKBENCH_EGO_TEST !== '1'
 }, async t => {
   const {page,origin} = await openTestPage(t);
   const projects = ['甲','乙','丙'].map(id=>({id,updated:Date.now()}));
+  const loaded = Promise.withResolvers();
   await page.route('**/api/v2/projects',route=>route.fulfill({json:projects}));
-  await page.route('**/images/workbook?view=progress',route=>{
+  await page.route('**/images/workbook?view=progress',async route=>{
+    await loaded.promise;
     const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-3));
     if (id==='丙') return route.fulfill({status:409,json:{error:'无法读取工作簿'}});
     const slots = slotsFixture();
@@ -36,16 +38,28 @@ test('生图项目卡片分别计数，保留上次确认稿，未确认预览�
       slots[0].confirmedPreview = '/old.png';
       Object.assign(slots[1],{confirmed:true,confirmedPreview:'/saved.png'});
     }
-    return route.fulfill({json:{slots}});
+    const project = id==='乙' ? {name:'巴西项目',market:'BR',categoryName:'类目乙'}
+      : {name:'墨西哥项目',market:'MX',categoryName:'类目甲'};
+    return route.fulfill({json:{slots,project}});
   });
   await page.goto(origin+'/#images');
+  try {
+    await page.getByText('正在读取项目资料…',{exact:true}).waitFor();
+    assert.equal(await page.locator('.history-card:visible').count(),0);
+  } finally {
+    loaded.resolve();
+  }
   const card = id=>page.locator('.history-card').filter({hasText:id});
   await card('甲').getByText('已确认 0 / 9 张').waitFor();
   await card('乙').getByText('已确认 2 / 9 张').waitFor();
   await card('丙').getByText('暂时无法读取确认进度').waitFor();
   await page.getByLabel('搜索生图项目').fill('乙');
   assert.equal(await page.locator('.history-card:visible').count(),1);
-  assert.ok(await card('乙').isVisible());
+  assert.ok(await card('类目乙').isVisible());
+  await page.getByLabel('搜索生图项目').clear();
+  await page.getByLabel('筛选市场').selectOption('MX');
+  assert.equal(await page.locator('.history-card:visible').count(),1);
+  assert.equal(await page.getByRole('link',{name:'墨西哥项目',exact:true}).getAttribute('href'),'#images/'+encodeURIComponent('甲'));
 });
 
 test('本图排除的实拍不会在零张可用时回流，视角按本图实际使用的实拍计算', () => {

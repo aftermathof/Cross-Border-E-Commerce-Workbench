@@ -1,4 +1,5 @@
 import {archiveDisplayMessage,archiveStages,receiptIssues} from './review-receipt.js';
+import {confirmAction} from './confirmation-dialog.js';
 
 const lines = value => String(value || '').split(/\r\n?|\n/u).map(v => v.trim()).filter(Boolean);
 
@@ -57,7 +58,7 @@ function existingOwnUrl(book) {
   return urls.length === 1 ? urls[0] : '';
 }
 
-export function archivePanel({book, listing, content, action, el, btn, box, confirmationRow}) {
+export function archivePanel({book, listing, content, action, readArchive, syncControls, el, btn, box, confirmationRow}) {
   const panel = box(content, '本品入库');
   const groups = el('dl');
   groups.className = 'product-sections';
@@ -76,8 +77,6 @@ export function archivePanel({book, listing, content, action, el, btn, box, conf
   const category = [...new Set([project.localName, project.categoryName, project.categoryId].filter(Boolean))].join(' · ');
   group('品类', el('p', category));
   group('价格', el('p', project.price + ' ' + project.currency));
-  const bullets = el('ol');
-  for (const item of lines(listing.points)) bullets.append(el('li', item));
   const label = el('label','商品链接');
   label.append(el('br'), '（可选）');
   const url = el('input');
@@ -87,32 +86,63 @@ export function archivePanel({book, listing, content, action, el, btn, box, conf
   url.value = existingOwnUrl(book);
   group(label, url);
   const records = (book.sheets.案例引用 || []).filter(row => row.kind === 'own' && row.status === '已入库');
-  for (const [index,stage] of Object.keys(archiveStages).entries()) {
+  const fields = [];
+  for (const stage of Object.keys(archiveStages)) {
     const name = archiveStages[stage];
     const key = stage === 'bullets' ? 'points' : stage;
-    const detail = group(name,stage === 'bullets' ? bullets : el('p',listing[key]));
+    const value = stage === 'bullets' ? lines(listing.points) : listing[key];
+    const preview = el(stage === 'bullets' ? 'ol' : 'p');
+    const paint = text => {
+      if (stage === 'bullets') preview.replaceChildren(...text.map(line=>el('li',line)));
+      else preview.textContent = text;
+    };
+    paint(value);
+    const detail = group(name,preview);
     const controls = confirmationRow(detail);
     controls.classList.add('own-archive-actions');
-    const record = records.findLast(row => row.stage === stage || (!row.stage && (!row.activeStages || row.activeStages.includes(stage))));
-    const sheet = {title:'标题',bullets:'五点',description:'详细描述'}[stage];
-    const current = book.sheets[sheet].find(row => row.id === 'current');
-    const version = (current.version || key)+'@'+book.stages[key].revision;
-    const value = stage === 'bullets' ? lines(listing.points) : listing[key].trim();
-    if (record && (record.stage ? record.copyVersion : record.copyVersion?.split('/')[index]) === version &&
-        JSON.stringify(record.finalListing?.[stage]) === JSON.stringify(value) &&
-        record.price === project.price && record.priceCurrency === project.currency &&
-        record.market === project.market.toLowerCase() && record.categoryId === project.categoryId) {
-      const saved = el('span','本版已入库');
-      saved.className = 'own-archive-notice';
-      controls.append(saved);
-      const checkLink = () => { saved.hidden = url.value.trim() !== (record.url || ''); };
-      checkLink();
-      url.addEventListener('input',checkLink);
-    }
-    btn(controls, name+'入库', () => action('caseArchiveOwn', {
-      stage,confirmed:true,url:url.value.trim(),expectedRevision:book.revision
-    }), true).dataset.archiveOwn = 'caseArchiveOwn::'+stage;
+    let stored;
+    const submit = operation => action('caseArchiveOwn',{stage,...(operation && {operation}),confirmed:true,
+      url:url.value.trim(),expectedRevision:book.revision});
+    const saved = el('span','');
+    saved.className = 'own-archive-notice';
+    saved.hidden = true;
+    controls.append(saved);
+    const button = btn(controls, '正在读取品类库…', async () => {
+      if (stored && !await confirmAction({action:'出库',question:'从品类库移除本品的'+name+'？',
+        subject:project.name || book.id,getOpener:()=>button})) return;
+      if (!button.isConnected || button.disabled) return;
+      submit(stored ? 'remove' : undefined);
+    }, true);
+    button.dataset.archiveOwn = 'caseArchiveOwn::'+stage;
+    button.dataset.archiveLoading = '';
+    button.disabled = true;
+    fields.push((sections)=>{
+      stored = sections[stage];
+      paint(stored || value);
+      if (stored) {
+        const sameCopy = JSON.stringify(stored) === JSON.stringify(stage === 'bullets' ? value : value.trim());
+        const update = btn(controls, name+'更新入库', () => submit());
+        update.dataset.archiveOwn = button.dataset.archiveOwn;
+        const check = () => {
+          saved.hidden = false;
+          const sameLink = url.value.trim() === existingOwnUrl(book);
+          saved.textContent = sameCopy && sameLink ? '本版已入库' : '显示品类库版本';
+          update.hidden = sameCopy && sameLink;
+        };
+        check();
+        url.addEventListener('input',check);
+      }
+      button.textContent = name+(stored ? '出库' : '入库');
+      delete button.dataset.archiveLoading;
+    });
   }
+  readArchive().then(({sections})=>{
+    if (!panel.isConnected) return;
+    fields.forEach(paint=>paint(sections));
+    syncControls();
+  }).catch(error=>{
+    if (panel.isConnected) panel.append(el('p','品类库读取失败：'+error.message));
+  });
   for (const record of records) {
     const issues = receiptIssues(record, book.sheets.本品复盘);
     if (issues.size) {

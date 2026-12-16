@@ -3,7 +3,6 @@ import { stageLabels } from './job-labels.js';
 import { pendingExcelStep, projectFlowStep } from './project-navigation.js';
 
 const markets = { BR: '巴西', MX: '墨西哥' };
-const labels = ['全部', '进行中', '待确认', '已入库'];
 const summaries = new Map();
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {month:'long', day:'numeric'});
 const node = (tag, value, className) => {
@@ -39,9 +38,6 @@ function summarize(book) {
   const archived = count === 3;
   const edited = ['title','points','description'].find(key => stages[key]?.excelEdited);
   const flow = edited || project.flow;
-  const pending = Boolean(edited || book.pendingChanges || book.externalDirty ||
-    (listing && !archived) || stages[flow]?.status === 'review' ||
-    ['audit','missing','suggestions'].includes(flow));
   let phase = stageLabels[flow] || '调研与关键词';
   if (['draft','review'].includes(stages[flow]?.status)) phase += '待确认';
   if (listing) phase = archived ? '文案已入库' : '本品入库';
@@ -55,14 +51,14 @@ function summarize(book) {
     step: pendingExcelStep(book) ?? projectFlowStep(book,listing),
     keywords: [project.categoryName, project.localName, project.categoryPath, project.localPath],
     phase: listing ? phase + '　·　' + count + ' / 3 栏' : phase,
-    pending, archived
+    archived
   };
 }
 
 export function createHistoryView(content, read) {
   // Keep selections across polling, but don't hide newly submitted projects
   // behind filters left over from a previous visit.
-  const filters = { tab: 0, market: '', query: '' };
+  const filters = { market: '', query: '' };
   const details = new WeakMap();
   let selectedId;
   let displayedSummary;
@@ -71,7 +67,6 @@ export function createHistoryView(content, read) {
   root.setAttribute('aria-label', '历史项目列表');
   root.innerHTML = `
     <div class="history-main">
-      <div class="history-tabs" role="group" aria-label="项目状态"></div>
       <div class="history-filters">
         <input type="search" id="history-search-input" class="history-search-input" aria-label="搜索历史项目" placeholder="搜索项目名称、类目或编号">
         <select aria-label="筛选市场"><option value="">全部市场</option><option value="BR">巴西</option><option value="MX">墨西哥</option></select>
@@ -92,15 +87,6 @@ export function createHistoryView(content, read) {
   const list = root.querySelector('.history-list');
   const countLine = root.querySelector('.history-count');
   const summary = root.querySelector('.history-summary');
-  const tabs = labels.map((label, i) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    const count = document.createElement('span');
-    button.append(label, count);
-    button.onclick = () => { filters.tab = i; update(); };
-    root.querySelector('.history-tabs').append(button);
-    return { button, count };
-  });
   market.value = filters.market;
   market.onchange = () => { filters.market = market.value; update(); };
   input.value = filters.query;
@@ -148,31 +134,23 @@ export function createHistoryView(content, read) {
 
   function update() {
     const query = filters.query.trim().toLowerCase();
-    const counts = labels.map(() => 0);
     let shown = 0, loading = 0;
     for (const card of gallery.children) {
       const data = card.dataset;
-      const matches = [true, !data.archived, !!data.pending, !!data.archived];
       const inMarket = !filters.market || data.market === filters.market;
-      if (inMarket) matches.forEach((match, i) => { if (match) counts[i]++; });
-      card.hidden = !(inMarket && matches[filters.tab] && data.search.includes(query));
+      card.hidden = Boolean(data.loading) || !(inMarket && data.search.includes(query));
       if (!card.hidden) shown++;
       if (data.loading) loading++;
     }
-    tabs.forEach(({button,count}, i) => {
-      button.setAttribute('aria-pressed', String(filters.tab === i));
-      count.textContent = counts[i];
-    });
     message.hidden = !!shown || !gallery.childElementCount;
     message.textContent = loading ? '正在读取项目资料…' : '没有匹配的历史项目。';
     list.hidden = !gallery.childElementCount;
-    countLine.hidden = !gallery.childElementCount;
+    countLine.hidden = !gallery.childElementCount || (!shown && loading > 0);
     countLine.textContent = '共 ' + shown + ' 个项目';
     renderSummary();
   }
 
-  // Show links and task controls immediately. Limit background reads and keep
-  // only display fields, never the full workbook or its large history.
+  // Limit workbook reads and cache only the fields needed for a complete row.
   const queue = [];
   let running = 0;
   function drain() {
@@ -245,8 +223,6 @@ export function createHistoryView(content, read) {
       link.setAttribute('aria-label', '打开项目：' + name.textContent);
       card.dataset.market = info.market || '';
       card.dataset.search = [id, info.name, location, info.category, ...(info.keywords || [])].join(' ').toLowerCase();
-      if (info.archived && !item.job) card.dataset.archived = 'true';
-      if (info.pending && !item.job) card.dataset.pending = 'true';
       details.set(card, {...info, id, location, date, name:name.textContent, phase:phase.textContent, href:link.getAttribute('href')});
       delete card.dataset.loading;
     }
@@ -254,8 +230,8 @@ export function createHistoryView(content, read) {
       paint({phase:'请打开项目核对文件'});
       return;
     }
-    paint({phase:'正在读取进度…'});
     card.dataset.loading = 'true';
+    card.hidden = true;
     queue.push({card, item, paint});
     drain();
   }

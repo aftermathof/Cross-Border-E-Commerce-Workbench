@@ -94,6 +94,23 @@ test('自由创作从第十张开始，不用参考图即可扩写、按建议�
   const zip = await JSZip.loadAsync(await readFile(await (await download).path()));
   assert.deepEqual(Object.keys(zip.files),['10-产品展示.png']);
   assert.deepEqual(await zip.file('10-产品展示.png').async('nodebuffer'),productPhoto);
+  await button('恢复生图').click();
+  await button('删除第 10 张').click();
+  await button('取消').click();
+  assert.equal(await button('第 10 张 ✓').count(),1);
+  await button('删除第 10 张').click();
+  await button('确认删除').click();
+  await button('第 10 张 ✓').waitFor({state:'detached'});
+  assert.equal(await button('删除第 9 张').count(),0);
+  await page.reload();
+  await button('第 11 张').click();
+  assert.equal(await field('prompt').inputValue(),'雪地');
+  await button('更多').click();
+  await page.getByText('第 12 张 · 自由创作').waitFor();
+  const after = await readProject(book.file,{readOnly:true});
+  assert.deepEqual(after.imageStudio.slots.slice(9).map(slot=>slot.index),[11,12]);
+  const {cases: archivedCases} = await cases('list',{market:'br',categoryId:book.project.categoryId});
+  assert.ok(archivedCases.some(item=>item.archivedImages?.some(image=>image.position===10)));
   assert.deepEqual(errors,[]);
 });
 

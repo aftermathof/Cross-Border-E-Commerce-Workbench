@@ -311,13 +311,31 @@ def migrate_layout(path):
         book.close()
 
 
-def data_in_sheet(sheet):
+def data_in_sheet(sheet, visible_own=False):
     raw = record_text(sheet, 3)
     ensure(raw, "案例工作表缺少商品数据：" + sheet.title)
     case = json.loads(raw)
     # Legacy workbooks can carry an unlabeled price without currency or evidence.
     if "priceStatus" not in case:
         case.update(price=None, priceStatus="价格待核实", priceSource="", priceCurrency="", priceUrl=case["url"])
+    if visible_own and case["kind"] == "own" and sheet["A1"].value == "适用市场":
+        labels = {"标题": "title", "五点描述": "bullets", "详细描述": "description"}
+        visible = {}
+        active = None
+        for label, value in sheet.iter_rows(max_col=2, values_only=True):
+            if label:
+                active = labels.get(label)
+                if active:
+                    visible[active] = []
+            if active and value is not None:
+                visible[active].append(str(value))
+        for key in labels.values():
+            value = "".join(visible.get(key, [])).strip()
+            if value:
+                case[key] = [line.strip() for line in value.splitlines() if line.strip()] if key == "bullets" else value
+            else:
+                case.pop(key, None)
+        case["archivedStages"] = stored_sections(case)
     return case
 
 
@@ -334,10 +352,10 @@ def latest_case(entries):
     return max(entries, key=lambda entry: entry[1].get("confirmedAt") or entry[1].get("archivedAt") or "")
 
 
-def case_groups(book):
+def case_groups(book, visible_own=False):
     groups = {}
     for sheet in product_sheets(book):
-        case = data_in_sheet(sheet)
+        case = data_in_sheet(sheet, visible_own)
         groups.setdefault(product_key(case), []).append((sheet, case))
     for case in gallery_image_cases(book):
         groups.setdefault(product_key(case), []).append((None, case))
@@ -350,12 +368,12 @@ def latest_snapshot(entries):
     return {**latest, "aliases": sorted(aliases)} if aliases else latest
 
 
-def matching_entries(book, case):
+def matching_entries(book, case, visible_own=False):
     key = product_key(case)
     if case["url"]:
         ensure(key == case["platform"] + ":" + case["productId"], "商品链接与所选平台商品或报价 ID 不符")
     matches = []
-    for entries in case_groups(book):
+    for entries in case_groups(book, visible_own):
         saved_key = product_key(entries[0][1])
         if saved_key == key:
             matches.extend(entries)
@@ -607,7 +625,7 @@ def append_case(p, case):
         moved = bool(book.worksheets) and (reconcile_gallery_deletions(book) or sync_pictures(book))
         own = case["kind"] == "own"
         stage = p.get("stage")
-        matches = matching_entries(book, case)
+        matches = matching_entries(book, case, visible_own=case["kind"] == "own")
         sheet, previous = latest_case(matches) if matches else (None, None)
         if previous and stage and p.get("onlyIfAbsent") and stage in stored_sections(previous):
             if moved:
@@ -828,7 +846,7 @@ def category_action(action, p):
     readonly = action in ("methodList", "archiveStatus")
     book = load_workbook(path, read_only=readonly) if path else new_book()
     try:
-        if path and not readonly:
+        if path and not readonly and action != "ownArchive":
             reconciled = reconcile_gallery_deletions(book)
             if action in ("list", "select") and reconciled and not path.with_name("~$" + path.name).exists():
                 try:
@@ -897,9 +915,10 @@ def category_action(action, p):
                 write_methods(book, remaining)
                 save_category(book, path, market, category)
             return {"removed": len(methods) - len(remaining)}
-        if action in ("remove", "removeCompetitorSection"):
-            stage = p.get("stage") if action == "removeCompetitorSection" else None
-            group = next((entries for entries in case_groups(book) if any(p["id"] in case_ids(c) or
+        if action in ("remove", "removeCompetitorSection", "removeOwnSection"):
+            own_removal = action == "removeOwnSection"
+            stage = p.get("stage") if action != "remove" else None
+            group = next((entries for entries in case_groups(book, visible_own=own_removal) if any(p["id"] in case_ids(c) or
                           p["id"] == product_key(c) for _, c in entries)), [])
             if not group:
                 return {"id": p["id"], "removed": False, **({"archivedStages":[], "stage":stage} if stage else {})}
@@ -915,7 +934,14 @@ def category_action(action, p):
                 if stage not in stages:
                     return {**result, "removed":False}
                 sources = latest.get("sectionSources", {key:section_source(latest) for key in stages})
-                ensure(sources.get(stage, {}).get("kind",latest["kind"]) != "own", "本品已确认的栏目保留在本品入库记录中")
+                source = sources.get(stage, section_source(latest))
+                if own_removal:
+                    ensure(source.get("kind") == "own" and (
+                        source.get("projectUid") == p.get("projectUid") if source.get("projectUid") else
+                        source.get("projectId") == p.get("projectId")
+                    ), "该栏目不属于当前本品项目")
+                else:
+                    ensure(source.get("kind", latest["kind"]) != "own", "本品已确认的栏目保留在本品入库记录中")
                 del latest[stage]
                 latest["archivedStages"] = result["archivedStages"] = stored_sections(latest)
                 latest["sectionSources"] = {key:source for key,source in sources.items() if key in latest["archivedStages"]}
@@ -938,7 +964,7 @@ def category_action(action, p):
                 if sheet is not None:
                     detach_pictures(sheet, latest)
                 for s, existing in group:
-                    if s is not None and s in book.worksheets and existing["kind"] != "own":
+                    if s is not None and s in book.worksheets and (existing["kind"] != "own" or (own_removal and s is sheet)):
                         book.remove(s)
                 if latest.get("archivedImages") or legacy_pictures(latest):
                     latest["aliases"] = sorted(aliases - {latest["id"]})
@@ -973,7 +999,7 @@ def category_action(action, p):
                 write_methods(book, methods)
                 save_category(book, path, market, category)
             return {"method": method, "workbookPath": str(path)}
-        cases = [latest_snapshot(group) for group in case_groups(book)]
+        cases = [latest_snapshot(group) for group in case_groups(book, visible_own=action == "ownArchive")]
         if action == "list":
             for case in cases:
                 if case.get("legacyPictureDigests"):
@@ -1009,7 +1035,7 @@ def main():
                             if migrate_layout(path):
                                 updated_layout.append(str(path))
         return {"migrated": paths, "updatedWorkbooks": updated_layout}
-    if action in ("workbookPath", "list", "select", "remove", "removeCompetitorSection", "archiveStatus", "archiveCompetitor", "archiveOwn", "setCaseImage", "caseImageStatus", "readCaseImage",
+    if action in ("workbookPath", "list", "ownArchive", "select", "remove", "removeCompetitorSection", "removeOwnSection", "archiveStatus", "archiveCompetitor", "archiveOwn", "setCaseImage", "caseImageStatus", "readCaseImage",
                   "methodUpsert", "methodList", "methodMigrate", "methodPruneEmpty"):
         with library(p, p["market"]):
             return category_action(action, p)

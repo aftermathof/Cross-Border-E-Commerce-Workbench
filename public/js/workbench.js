@@ -1,6 +1,6 @@
 import { containsSellingAside, sellingCandidateChecked, sellingCopyText, sellingOptions } from './selling-selection.js';
 import { awaitingSupplement, numberedSupplierQuestions, pendingSupplierReplies, supplierQuestionLabel, supplierReplies, supplementQuestions } from './supplement-questions.js';
-import { confirmAction } from './confirmation-dialog.js';
+import { confirmAction, trashIconMarkup } from './confirmation-dialog.js';
 import { translationListings, pendingFields } from './listing-translation.js';
 import { confirmedKeywordFacts, keywordCandidateChecked, keywordRepresentatives, reviewedKeyword } from './keyword-number.js';
 import { normalizeMarketingKeyword } from './keyword-marketing.js';
@@ -537,7 +537,7 @@ async function historyPage() {
       });
     });
     trash.id = trashId;
-    trash.innerHTML = '<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>';
+    trash.innerHTML = trashIconMarkup;
     trash.className = 'trash';
     trash.disabled = Boolean(p.job);
     trash.title = p.job ? '项目正在运行，请先暂停或等待完成' : '删除项目：' + p.id;
@@ -796,7 +796,7 @@ const isArchive = operation => ['caseArchiveOwn','caseArchiveCompetitor','caseRe
 
 function syncArchiveControls(here) {
   for (const button of content.querySelectorAll('[data-archive-own]'))
-    button.disabled = Boolean(here.archives?.has(button.dataset.archiveOwn));
+    button.disabled = Object.hasOwn(button.dataset,'archiveLoading') || Boolean(here.archives?.has(button.dataset.archiveOwn));
 }
 
 async function followArchive(here, operation, data, submission, callback) {
@@ -841,7 +841,8 @@ async function followArchive(here, operation, data, submission, callback) {
       else await refresh();
       if (screen===here && operation!=='caseArchiveCompetitor')
         status.textContent = operation==='caseReviewOwn' ? (result.value?.reviewFailures?.length ? '复盘仍有待处理的栏目，请查看原因。' : '复盘已完成。') :
-          label+(result.value?.duplicate ? '该版本已入库。' : result.value?.updated ? '入库记录已更新。' : '已入库。');
+          label+(result.value?.operation === 'remove' ? '已出库。' :
+            result.value?.duplicate ? '该版本已入库。' : result.value?.updated ? '入库记录已更新。' : '已入库。');
       return true;
     }
   } catch (error) {
@@ -1073,7 +1074,10 @@ function renderProject() {
   btn(files, '读入 Excel 修改', () => action('refresh'));
   openFileButton('打开品类资源库', 'open-case-library');
   if (step === 6) {
-    archivePanel({book, listing, content:body, action, el, btn, box, confirmationRow});
+    const here = screen;
+    archivePanel({book, listing, content:body, action,
+      readArchive:()=>api(projectPath(projectId)+'/own-archive',{cache:'no-store'}),
+      syncControls:()=>syncArchiveControls(here), el, btn, box, confirmationRow});
     return;
   }
   if (step === 0) {

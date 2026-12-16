@@ -1,5 +1,5 @@
 import { photoButton } from './competitor-panel.js';
-import { confirmAction } from './confirmation-dialog.js';
+import { confirmAction, trashIconMarkup } from './confirmation-dialog.js';
 import { desktopReminder } from './desktop-reminders.js';
 
 import {
@@ -9,8 +9,13 @@ import {
 
 const inFlight = new Map();
 const completionLabels = {prompt:'提示词已生成', optimize:'提示词已优化', generate:'图片预览已生成'};
+const projectMarkets = {BR:'巴西',MX:'墨西哥'};
+const projectDate = new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric'});
+let imageProjectQuery = '';
+let imageProjectMarket = '';
 const progress = {
   addSlot: '正在新增图位',
+  deleteSlot: '正在删除图位',
   classify: '正在为参考图分类',
   setReferenceCategory: '正在保存参考图分类', setReferenceCategories: '正在保存参考图分类',
   prompt: '正在生成中文提示词', optimize: '正在优化提示词', generate: '正在生成预览',
@@ -71,51 +76,103 @@ function projectList(content, projects, api, isCurrent) {
   }
   const gallery = node('div', undefined, 'gallery');
   gallery.setAttribute('aria-label', '选择生图项目');
-  // Limit simultaneous workbook reads, including when a search reveals more cards.
-  const pending = [];
+  const view = node('section',undefined,'history-view image-project-list');
+  view.innerHTML = `
+    <div class="history-main">
+      <div class="history-filters">
+        <input type="search" class="history-search-input" aria-label="搜索生图项目" placeholder="搜索项目名称、类目或编号">
+        <select aria-label="筛选市场"><option value="">全部市场</option><option value="BR">巴西</option><option value="MX">墨西哥</option></select>
+      </div>
+      <div class="history-list">
+        <div class="history-columns" aria-hidden="true"><span>项目 / 类目</span><span>市场</span><span>生图进度</span><span>操作</span></div>
+      </div>
+      <p class="history-count muted" role="status"></p>
+    </div>`;
+  const list = view.querySelector('.history-list');
+  const input = view.querySelector('input');
+  const market = view.querySelector('select');
+  const countLine = view.querySelector('.history-count');
+  list.append(gallery);
+  input.value = imageProjectQuery;
+  market.value = imageProjectMarket;
+  const rows = [];
+  function update() {
+    const query = imageProjectQuery.trim().toLowerCase();
+    let count = 0;
+    for (const row of rows) {
+      row.card.hidden = !row.ready || !row.search.includes(query) || Boolean(imageProjectMarket && row.market !== imageProjectMarket);
+      if (!row.card.hidden) count++;
+    }
+    countLine.textContent = count ? '共 '+count+' 个项目' :
+      rows.some(row=>!row.ready) ? '正在读取项目资料…' : '没有匹配的生图项目。';
+  }
+  // Hidden rows cannot trigger an intersection observer. Read them in list order.
+  let next = 0;
   let reading = 0;
-  async function readProgress(line) {
-    const id = line.dataset.progressId;
+  async function readProgress(row) {
+    const {id, line} = row;
     const confirmations = [...(inFlight.get(id)?.values() || [])].filter(task => task.action === 'confirm');
     if (confirmations.length) await Promise.allSettled(confirmations.map(task => task.request));
     if (!isCurrent()) return;
-    const {slots} = await api('projects/' + encodeURIComponent(id) + '/images/workbook?view=progress');
+    const path = 'projects/' + encodeURIComponent(id);
+    const {slots,project} = await api(path + '/images/workbook?view=progress');
+    if (!isCurrent()) return;
     line.textContent = confirmationText(slots.filter(hasConfirmedImage).length, slots.length);
+    const info = project || (await api(path).catch(()=>null))?.project;
+    if (!info || !isCurrent()) return;
+    row.market = info.market?.toUpperCase();
+    const country = projectMarkets[row.market] || row.market;
+    row.name.textContent = info.name || id;
+    row.marketCell.textContent = country || '—';
+    row.meta.textContent = [info.localName || info.categoryName,country,row.date].filter(Boolean).join(' · ');
+    row.search = [id,info.name,info.localName,info.categoryName,info.categoryId,country].join(' ').toLowerCase();
   }
   function drain() {
-    while (isCurrent() && pending.length && reading < 2) {
-      const line = pending.shift();
+    while (isCurrent() && next < rows.length && reading < 2) {
+      const row = rows[next++];
       reading++;
-      readProgress(line).catch(() => {
-        line.textContent = '暂时无法读取确认进度';
+      readProgress(row).catch(() => {
+        row.line.textContent = '暂时无法读取确认进度';
       }).finally(() => {
         reading--;
+        if (!isCurrent()) return;
+        row.ready = true;
+        update();
         drain();
       });
     }
   }
-  const observer = new IntersectionObserver(entries => {
-    if (!isCurrent()) return observer.disconnect();
-    for (const {target, isIntersecting} of entries) {
-      if (!isIntersecting) continue;
-      observer.unobserve(target);
-      pending.push(target);
-    }
-    drain();
-  }, {rootMargin:'200px'});
   for (const project of projects) {
     const card = node('article', undefined, 'history-card');
-    const anchor = node('a');
-    anchor.href = '#images/' + encodeURIComponent(project.id);
-    const progressLine = node('span','正在读取确认进度…');
-    progressLine.dataset.progressId = project.id;
-    anchor.append(node('h2', project.id, 'break'), progressLine);
-    observer.observe(progressLine);
-    if (project.updated) anchor.append(node('small', new Date(project.updated).toLocaleString('zh-CN')));
-    card.append(anchor);
+    const href = '#images/' + encodeURIComponent(project.id);
+    const title = node('h2',undefined,'break');
+    const name = link(project.id,href);
+    name.className = 'history-name';
+    name.title = project.id;
+    title.append(name);
+    const date = project.updated ? projectDate.format(project.updated) : '';
+    const meta = node('span',date,'history-meta');
+    const identity = node('div',undefined,'history-identity');
+    identity.append(title,meta);
+    const marketCell = node('span','—','history-market');
+    const line = node('span',undefined,'history-phase');
+    const controls = node('div',undefined,'history-actions');
+    const open = link('↗',href);
+    open.setAttribute('aria-label','打开生图项目');
+    controls.append(open);
+    card.append(identity,marketCell,line,controls);
     gallery.append(card);
+    rows.push({id:project.id,card,line,name,meta,marketCell,date,search:project.id.toLowerCase()});
   }
-  content.append(gallery);
+  function filter() {
+    imageProjectQuery = input.value;
+    imageProjectMarket = market.value;
+    update();
+  }
+  input.oninput = market.onchange = filter;
+  content.append(view);
+  filter();
+  drain();
 }
 
 export async function renderImageWorkbench({ id, content, actions, status, api, post, isCurrent, setProjectName, listProjects }) {
@@ -142,6 +199,11 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
   function accept(result) {
     if (result.bookRevision < state.bookRevision) return;
     state = result;
+    if (!state.slots.some(slot => slot.index === active)) {
+      active = state.slots.findLast(slot=>slot.index < active)?.index ?? state.slots[0].index;
+      sessionStorage.setItem(activeKey,String(active));
+      pickFor = null;
+    }
   }
   let state;
   try {
@@ -169,7 +231,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
   let pickFor = null; // slot index currently choosing its references in the gallery
   let galleryMessage = '';
   let photoMessage = '';
-  const ending = () => tasks.has("finish") || tasks.has("resume");
+  const ending = () => tasks.has('finish') || tasks.has('resume') || tasks.has('deleteSlot');
   let classifying = false;
   let activity = null;
   let operationStart = 0;
@@ -499,7 +561,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
   }
 
   async function mutate(action, data = {}, opener, upload) {
-    const taskKey = data.index ? 'slot:'+data.index : data.refId ? 'archive:'+data.refId : action;
+    const taskKey = data.index && action !== 'deleteSlot' ? 'slot:'+data.index : data.refId ? 'archive:'+data.refId : action;
     if (!isCurrent() || tasks.has(taskKey) || ending() || (data.index && slotBusy(data.index))) return;
     const classification = action === 'classify';
     if (classification) {
@@ -548,6 +610,11 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
         }
       }
       if (typeKey && localStorage.getItem(typeKey) === slot.category) localStorage.removeItem(typeKey);
+      if (action === 'deleteSlot') {
+        const prefix = draftPrefix + data.index + '/';
+        for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) localStorage.removeItem(key);
+        sessionStorage.removeItem(draftPrefix + 'refs/' + data.index);
+      }
       return result;
     });
     const operation = {action, request, startedAt:Date.now(), snapshot:() => state};
@@ -572,9 +639,10 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       if (inGallery) galleryMessage = '';
       if (inPhotos) photoMessage = '';
       if (action === 'confirm') slotMessages.set(data.index,'已确认第 ' + data.index + ' 张。');
+      if (action === 'deleteSlot') message = '已删除第 ' + data.index + ' 张。';
     } catch (error) {
-      message = action === 'addSlot' && error.message === '生图操作无效。'
-        ? '请重启本地工作台服务并刷新页面，再新增图位。' : error.message;
+      message = ['addSlot','deleteSlot'].includes(action) && error.message === '生图操作无效。'
+        ? '请重启本地工作台服务并刷新页面，再修改图位。' : error.message;
       if (isCurrent() && (error.status === 409 || classification)) {
         try {
           accept(await api(metadata));
@@ -945,6 +1013,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
   }
 
   function renderStudio() {
+    const slotEditsBusy = () => Boolean(tasks.size || pendingRefs.size || remote.length || localCategories.size || localRoles.size);
     const slot = effectiveSlot(selectedSlot());
     const custom = isCustomSlot(slot.index);
     const needsExpansion = custom && !slot.prompt?.trim();
@@ -981,10 +1050,32 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
         pick.append(node('small',' · 处理中'));
       }
       pick.title = slotPreset(item.index, displayed.category).title + (isCustomSlot(item.index) ? '' : '（' + displayed.category + '）');
-      rail.append(pick);
+      if (!isCustomSlot(item.index)) {
+        rail.append(pick);
+        continue;
+      }
+      const entry = node('div',undefined,'image-custom-slot');
+      const label = '删除第 ' + item.index + ' 张';
+      const remove = button('', async () => {
+        const confirmed = await confirmAction({
+          action:'删除', subject:'第 ' + item.index + ' 张 · 自由创作',
+          question:item.archived ? '删除项目中的图位和图稿？品类库中的已入库图片会保留。'
+            : '删除此图位及其提示词和图片？',
+          getOpener:()=>content.querySelector('[data-delete-slot="'+item.index+'"]')
+        });
+        if (confirmed && !state.finished && !slotEditsBusy())
+          await mutate('deleteSlot',{index:item.index},remove);
+      }, 'image-delete-slot');
+      remove.innerHTML = trashIconMarkup;
+      remove.dataset.deleteSlot = item.index;
+      remove.setAttribute('aria-label',label);
+      remove.title = label;
+      remove.disabled = state.finished || slotEditsBusy();
+      entry.append(pick,remove);
+      rail.append(entry);
     }
     const more = button(tasks.has('addSlot') ? '添加中…' : '更多', () => mutate('addSlot', {}, more), 'image-add-slot');
-    more.title = state.finished ? '请先恢复生图' : '新增第 ' + (totalSlots + 1) + ' 张，自由创作，无需参考图';
+    more.title = state.finished ? '请先恢复生图' : '新增第 ' + (state.nextCustomSlot ?? state.slots.at(-1).index + 1) + ' 张，自由创作，无需参考图';
     more.disabled = state.finished || ending() || tasks.has('addSlot');
     rail.append(more);
     panel.append(rail);
@@ -1119,8 +1210,9 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     confirm.dataset.focus = 'confirm';
     const inventory = archive('archiveSlot', slot, '第 ' + active + ' 张成品图');
     approval.append(confirm, inventory);
-    if (slot.confirmed && active < state.slots.length)
-      approval.append(button('下一张', () => selectSlot(active + 1, '.image-editor textarea')));
+    const nextSlot = state.slots.find(item=>item.index > slot.index);
+    if (slot.confirmed && nextSlot)
+      approval.append(button('下一张', () => selectSlot(nextSlot.index, '.image-editor textarea')));
     preview.append(previewTitle, frame, approval);
     if (slot.preview && slot.confirmedPreview && slot.preview !== slot.confirmedPreview) {
       const previous = node('div', undefined, 'image-own-photo actions');
@@ -1134,7 +1226,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     const finish = button(state.finished ? '恢复生图' : confirmed === totalSlots ? '完成生图' : '提前结束生图', () =>
       mutate(state.finished ? 'resume' : 'finish', {}, finish));
     finish.dataset.focus = 'finish';
-    finish.disabled = Boolean(tasks.size || pendingRefs.size || remote.length || localCategories.size || localRoles.size) || (!state.finished && !confirmed);
+    finish.disabled = slotEditsBusy() || (!state.finished && !confirmed);
 
     if (confirmed && (state.finished || confirmed === totalSlots)) {
       const footer = node('div',undefined,'actions image-studio-footer');

@@ -1,8 +1,8 @@
 export const stageLabels = { keywords: '关键词', title: '标题', selling: '候选卖点', points: '五点描述', description: '详细描述' };
 
 export function jobLabel(action, stage, operation) {
-  if (action === 'caseArchiveCompetitor' && operation === 'remove')
-    return '正在将竞品'+(stage === 'bullets' ? '五点描述' : stageLabels[stage] || '栏目')+'出库';
+  if (['caseArchiveCompetitor','caseArchiveOwn'].includes(action) && operation === 'remove')
+    return '正在将'+(action === 'caseArchiveOwn' ? '本品' : '竞品')+(stage === 'bullets' ? '五点描述' : stageLabels[stage] || '栏目')+'出库';
   if (stage && ['caseArchiveOwn','caseArchiveCompetitor'].includes(action))
     return '正在保存'+(action === 'caseArchiveOwn' ? '本品' : '竞品')+(stage === 'bullets' ? '五点描述' : stageLabels[stage]);
   if (action === 'confirm') return '已提交' + (stageLabels[stage] || '内容') + '确认';

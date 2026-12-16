@@ -5,7 +5,6 @@ const COLLAPSED_KEY = 'workbench.sidebarCollapsed';
 const $ = (s) => document.querySelector(s);
 
 // History now filters its own cards by status, market and query together.
-const projectSearch = new Map([['#images', '']]);
 
 function setSidebarCollapsed(collapsed) {
   document.body.classList.toggle('sidebar-collapsed', collapsed);
@@ -90,84 +89,6 @@ function syncTopbarTitle() {
   else titleEl.textContent = '跨境电商工作台';
 }
 
-function filterProjects(gallery, emptyEl, query) {
-  const q = query.trim().toLowerCase();
-  const cards = Array.from(gallery.querySelectorAll('.history-card'));
-  let shown = 0;
-  for (const card of cards) {
-    const text = (card.querySelector('h2')?.textContent || card.textContent || '').toLowerCase();
-    const match = !q || text.includes(q);
-    card.hidden = !match;
-    if (match) shown++;
-  }
-  if (emptyEl) {
-    emptyEl.hidden = !(q && cards.length > 0 && shown === 0);
-  }
-}
-
-function mountProjectSearch() {
-  const route = location.hash;
-  if (!projectSearch.has(route)) return;
-  const label = route === '#images' ? '生图项目' : '历史项目';
-  const content = $('#content');
-  const gallery = content?.querySelector('.gallery');
-  if (!content || !gallery) return;
-
-  let bar = content.querySelector('.history-search-bar');
-  let emptyEl = content.querySelector('.history-search-empty');
-
-  if (!bar) {
-    bar = document.createElement('div');
-    bar.className = 'history-search-bar';
-
-    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    icon.setAttribute('viewBox', '0 0 18 18');
-    icon.setAttribute('width', '15');
-    icon.setAttribute('height', '15');
-    icon.setAttribute('fill', 'none');
-    icon.setAttribute('stroke', 'currentColor');
-    icon.setAttribute('stroke-width', '1.6');
-    icon.setAttribute('stroke-linecap', 'round');
-    icon.setAttribute('stroke-linejoin', 'round');
-    icon.setAttribute('aria-hidden', 'true');
-    icon.classList.add('history-search-icon');
-    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    circle.setAttribute('cx', '8');
-    circle.setAttribute('cy', '8');
-    circle.setAttribute('r', '4.75');
-    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    line.setAttribute('x1', '11.6');
-    line.setAttribute('y1', '11.6');
-    line.setAttribute('x2', '15');
-    line.setAttribute('y2', '15');
-    icon.append(circle, line);
-
-    const input = document.createElement('input');
-    input.type = 'search';
-    input.id = route === '#images' ? 'image-project-search-input' : 'history-search-input';
-    input.className = 'history-search-input';
-    input.placeholder = '搜索' + label + '…';
-    input.setAttribute('aria-label', '搜索' + label);
-    input.value = projectSearch.get(route);
-
-    bar.append(icon, input);
-    content.insertBefore(bar, gallery);
-
-    emptyEl = document.createElement('p');
-    emptyEl.className = 'history-search-empty muted';
-    emptyEl.textContent = '没有匹配的' + label + '。';
-    emptyEl.hidden = true;
-    gallery.after(emptyEl);
-
-    input.addEventListener('input', () => {
-      projectSearch.set(route, input.value);
-      filterProjects(gallery, emptyEl, input.value);
-    });
-  }
-
-  filterProjects(gallery, emptyEl, projectSearch.get(route));
-}
-
 function setupDesktopWindowControls() {
   const pakeWin = window.__PAKE_NATIVE__?.window?.getCurrentWindow?.();
   if (!pakeWin) return;
@@ -213,19 +134,10 @@ function initShell() {
     }
   });
 
-  window.addEventListener('hashchange', () => {
-    syncTopbarTitle();
-    mountProjectSearch();
-  });
-
-  const content = $('#content');
-  if (content) {
-    new MutationObserver(() => mountProjectSearch()).observe(content, { childList: true });
-  }
+  window.addEventListener('hashchange', syncTopbarTitle);
 
   setupDesktopWindowControls();
   syncTopbarTitle();
-  mountProjectSearch();
 }
 
 if (document.readyState === 'loading') {

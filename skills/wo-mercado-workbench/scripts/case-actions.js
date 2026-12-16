@@ -47,6 +47,21 @@ function currentCategory(book) {
   return {market:market.toLowerCase(), categoryId, categoryName, ...(localName ? {localName} : {})};
 }
 
+export async function readOwnArchive(book, cases) {
+  const {cases:items} = await cases('ownArchive',currentCategory(book));
+  const receipts = (book.sheets.案例引用 || []).filter(row=>row.kind === 'own').map(row=>row.caseId);
+  const own = items.find(item=>[item.id,...(item.aliases || [])].some(id=>receipts.includes(id)) ||
+    (book.projectUid && item.projectUid === book.projectUid) || item.projectId === book.id);
+  const sections = {};
+  for (const stage of Object.keys(reviewStages)) {
+    const source = own?.sectionSources?.[stage] || own;
+    if (own?.[stage]?.length && source?.kind === 'own' &&
+        (source.projectUid ? source.projectUid === book.projectUid : source.projectId === book.id))
+      sections[stage] = own[stage];
+  }
+  return {caseId:own?.id,sections};
+}
+
 export async function runCaseWorkflow(action, data, {book, save, cases, ask, onArchived}) {
   const current = currentCategory(book);
   async function libraryList() {
@@ -196,6 +211,22 @@ export async function runCaseWorkflow(action, data, {book, save, cases, ask, onA
     '项目版本已更新，请刷新并核对最新内容。');
   const stage = data.stage;
   must(stage == null || Object.hasOwn(reviewStages,stage), '请选择有效的入库栏目。');
+  must(!data.operation || ['archive','remove'].includes(data.operation), '请选择入库或出库。');
+  if (data.operation === 'remove') {
+    must(Object.hasOwn(reviewStages,stage), '请选择具体出库栏目。');
+    const inventory = await readOwnArchive(book,cases);
+    const result = inventory.sections[stage] ? await cases('removeOwnSection', {...current, id:inventory.caseId,
+      projectId:book.id,projectUid:book.projectUid,stage}) : {removed:false};
+    const active = (book.sheets.案例引用 || []).filter(row=>row.kind === 'own' && row.status === '已入库' &&
+      row.market === current.market && row.categoryId === current.categoryId &&
+      [inventory.caseId,...(result.aliases || [])].includes(row.caseId) &&
+      (row.stage ? row.stage === stage : (row.activeStages || Object.keys(reviewStages)).includes(stage)));
+    if (active.length) await save({append:{案例引用:active.map(row=>{
+      const remaining = row.stage ? [] : (row.activeStages || Object.keys(reviewStages)).filter(key=>key !== stage);
+      return remaining.length ? {...row,activeStages:remaining} : {...row,status:'已从品类库移除'};
+    })}});
+    return {...result,operation:'remove'};
+  }
   const copy = latestListing(book,stage);
   must(copy, stage ? '请先确认最新'+reviewStages[stage]+'。' : '请先确认最新标题、五点和详细描述。');
   must(data.url == null || typeof data.url === 'string', '请填写有效的商品链接。');

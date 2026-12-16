@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exampleTitle, examplePoints, exampleDescription } from './fixtures/listing-material.js';
@@ -70,7 +71,7 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
   let resumeReview;
   const reviewGate = new Promise(resolve => { resumeReview = resolve; });
   let failReview = true;
-  const server = createWorkbenchApp({root,openLocal:async path=>opened.push(path),run:async (req, controls) => {
+  const server = createWorkbenchApp({root,cases,openLocal:async path=>opened.push(path),run:async (req, controls) => {
     const dir = await mkdtemp(join(temp,'job-'));
     controls.attach(dir);
     requests.push(req);
@@ -93,10 +94,10 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
   const button = name => page.getByRole('button',{name,exact:true});
   const step = number => page.locator('#steps button').nth(number - 1);
   const panel = page.locator('section').filter({has:page.getByRole('heading',{name:'本品入库',exact:true})});
-  const notice = panel.locator('.own-archive-notice');
-  const detailFor = name => panel.locator('dd').filter({has:button(name+'入库')});
+  const notice = panel.locator('.own-archive-notice:visible');
+  const detailFor = name => panel.locator('dd').filter({has:page.getByRole('button',{name:new RegExp('^'+name+'(入库|出库)$')})});
   const savedLabel = detailFor('标题').getByText('本版已入库', {exact:true});
-  await panel.waitFor();
+  await button('标题入库').waitFor();
   assert.equal(await notice.count(),0);
   assert.deepEqual(await panel.locator('dt').allTextContents(), ['品类','价格','商品链接（可选）','标题','五点描述','详细描述']);
   assert.match(await panel.locator('dd').nth(0).innerText(), /MLB5412/);
@@ -135,7 +136,7 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
     await savedLabel.waitFor();
     assert.equal(await notice.count(),1);
     assert.equal(await button('打开品类资源库').isEnabled(),true);
-    assert.equal(await button('标题入库').isDisabled(),true);
+    assert.equal(await button('标题出库').isDisabled(),true);
     assert.equal(await button('五点描述入库').isEnabled(),true);
   } finally { resumeReview(); }
   await page.getByText('标题已入库。',{exact:true}).waitFor();
@@ -185,8 +186,7 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
   await panel.waitFor();
   assert.equal(await link.inputValue(), '');
   await link.fill(originalUrl);
-  assert.equal(await savedLabel.isVisible(), false);
-  await button('标题入库').click();
+  await button('标题更新入库').click();
   await page.getByText('标题入库记录已更新。',{exact:true}).waitFor();
   const updated = (await readProject(book.file)).sheets.案例引用.filter(row => row.kind === 'own' && row.status === '已入库');
   assert.equal(updated.length, 1);
@@ -226,16 +226,18 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
     await panel.waitFor();
     const name = {title:'标题',points:'五点描述',description:'详细描述'}[stage];
     const displayed = detailFor(name);
-    if (stage === 'points') assert.deepEqual(await displayed.locator('li').allTextContents(), revised.split('\n'));
-    else assert.equal(await displayed.locator('p').textContent(), revised);
+    await button(name+(previous[field] ? '出库' : '入库')).waitFor();
+    const expected = previous[field] ?? (stage === 'points' ? revised.split('\n') : revised);
+    if (stage === 'points') assert.deepEqual(await displayed.locator('li').allTextContents(), expected);
+    else assert.equal(await displayed.locator('p').textContent(), expected);
     const savedStage = displayed.getByText('本版已入库',{exact:true});
     assert.equal(await savedStage.isVisible(), false);
     assert.deepEqual((await cases('list', category)).cases[0][field], previous[field]);
-    await button(name+'入库').click();
-    await page.getByText(name+'入库记录已更新。',{exact:true}).waitFor();
+    await button(name+(previous[field] ? '更新入库' : '入库')).click();
+    await page.locator('#status').getByText(new RegExp('^'+name+'(已入库|入库记录已更新)。$')).waitFor();
     await savedStage.waitFor();
     const noticeBox = await savedStage.boundingBox();
-    const buttonBox = await button(name+'入库').boundingBox();
+    const buttonBox = await button(name+'出库').boundingBox();
     const detailBox = await displayed.boundingBox();
     assert.ok(noticeBox.x + noticeBox.width <= buttonBox.x);
     assert.ok(Math.abs(detailBox.x + detailBox.width - buttonBox.x - buttonBox.width) <= 1);
@@ -246,6 +248,24 @@ test('第七步展示入库定稿，支持可选链接、失败重试和历史�
     for (const other of ['title','bullets','description'].filter(key => key !== field))
       assert.deepEqual(archived[0][other],previous[other]);
   }
+  const latestArchive = (await cases('ownArchive', category)).cases[0];
+  execFileSync(process.env.WORKBENCH_PYTHON || 'python',['-B','-c',[
+    'import sys',
+    'from openpyxl import load_workbook',
+    'book = load_workbook(sys.argv[1])',
+    'sheet = book[sys.argv[2]]',
+    'next(row[1] for row in sheet.iter_rows(max_col=2) if row[0].value == "标题").value = "Título editado no Excel"',
+    'book.save(sys.argv[1])'
+  ].join('\n'),workbookPath,stored[0].sheet],{env:{...process.env,PYTHONUTF8:'1'}});
+  await button('读入 Excel 修改').click();
+  await detailFor('标题').getByText('Título editado no Excel',{exact:true}).waitFor();
+  await button('标题出库').click();
+  await page.getByRole('dialog').getByRole('button',{name:'确认出库'}).click();
+  await button('标题入库').waitFor();
+  const afterRemoval = (await cases('ownArchive', category)).cases[0];
+  assert.equal(afterRemoval.title,undefined);
+  assert.deepEqual(afterRemoval.bullets,latestArchive.bullets);
+  assert.equal(afterRemoval.description,latestArchive.description);
   // A previously archived case cannot unlock a newer title awaiting confirmation.
   const latest = await readProject(book.file);
   await commitProject(book.file,{expectedRevision:latest.revision,stages:{title:{status:'review'}}});

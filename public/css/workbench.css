@@ -245,6 +245,9 @@
 .image-ref select { min-width: 0; width: 100%; font-size: 13px; padding: 3px; }
 .image-slots { display: flex; flex-wrap: wrap; gap: 5px; margin: 12px 0 20px; }
 .image-slots button { padding: 5px 10px; min-height: 34px; }
+.image-custom-slot { display: inline-flex; }
+.image-custom-slot .image-delete-slot { display: grid; place-items: center; margin-inline-start: -1px; min-width: 34px; padding-inline: 8px; color: var(--text-secondary); }
+.image-custom-slot .image-delete-slot:hover:not(:disabled) { color: var(--state-danger); border-color: var(--state-danger); }
 .image-slots .image-add-slot { color: var(--accent); border-color: var(--accent); }
 .image-slots .image-add-slot::before { content: "+" / ""; margin-right: 5px; }
 .image-slots [aria-pressed=true], .image-ref-tools [aria-pressed=true] { border-color: var(--accent); color: var(--accent); background: var(--paper); }
@@ -645,22 +648,6 @@ body.sidebar-collapsed .project-page #content .project-dock { left: 0; }
   .project-page #steps button, .project-page #steps li { min-height: 47px; }
 }
 
-/* In-page search bar inside #history */
-.history-search-bar {
-  position: relative;
-  display: flex;
-  align-items: center;
-  max-width: 360px;
-  margin-top: 18px;
-}
-
-.history-search-icon {
-  position: absolute;
-  left: 10px;
-  color: var(--text-helper);
-  pointer-events: none;
-}
-
 .history-search-input {
   width: 100%;
   min-height: 36px;
@@ -679,7 +666,7 @@ body.sidebar-collapsed .project-page #content .project-dock { left: 0; }
   margin-top: 16px;
 }
 
-/* Only the history route owns this wrapper. The studio uses the base gallery. */
+/* Shared by the history and studio project lists. */
 .history-view {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(230px, 28%);
@@ -688,33 +675,14 @@ body.sidebar-collapsed .project-page #content .project-dock { left: 0; }
   margin-top: 26px;
 }
 .history-main, .history-summary { min-width: 0; }
+.history-view.image-project-list { grid-template-columns: minmax(0, 1fr); }
+.image-project-list .history-actions { justify-content: start; }
 .history-view .history-filters {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(112px, 14.6%);
   gap: 10px;
-  margin: 14px 0;
+  margin: 0 0 14px;
 }
-.history-view .history-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 16px;
-  border-bottom: 1px solid var(--line);
-}
-.history-view .history-tabs button {
-  min-height: 43px;
-  padding: 6px 5px;
-  background: transparent;
-  color: var(--ink);
-  border: 0;
-  border-bottom: 3px solid transparent;
-}
-.history-view .history-tabs button:is([aria-pressed=true], :hover) {
-  color: var(--accent);
-  border-color: var(--accent);
-}
-.history-view .history-tabs button[aria-pressed=true] { font-weight: 700; }
-.history-view .history-tabs span { font: 16px var(--font-en); }
 .history-view select { width: 100%; min-height: 44px; padding: 7px 12px; }
 .history-view .history-search-input { min-height: 44px; padding: 7px 12px; border-color: var(--line); font-size: 16px; }
 .history-view .history-search-input:focus { border-color: var(--accent); }
@@ -795,8 +763,6 @@ body.sidebar-collapsed .project-page #content .project-dock { left: 0; }
   .history-view { grid-template-columns: minmax(0,1fr); gap: 16px; }
 }
 @media (max-width: 620px) {
-  .history-view .history-tabs { gap: 4px 9px; }
-  .history-view .history-tabs button { padding-inline: 3px; gap: 5px; }
   .history-columns, .history-view .history-market { display: none; }
   .history-view .history-card { grid-template-columns: minmax(0,1fr) auto; gap: 4px 8px; padding-inline: 10px; }
   .history-view .history-creation { grid-template-columns: 1fr; }
