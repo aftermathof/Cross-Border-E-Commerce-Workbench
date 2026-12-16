@@ -14,7 +14,7 @@ import { desktopReminder, desktopRemindersEnabled, setupDesktopReminders } from 
 import { renderProductSections, stepUpdatedAt } from './project-details.js';
 import { newCategoryFields } from './category-fields.js';
 import { createHistoryView } from './history-view.js';
-import { clearProjectNavigation, projectNavigation, pinProjectAction } from './project-navigation.js';
+import { clearProjectNavigation, projectNavigation, pinProjectAction, projectFlowStep, pendingExcelStep } from './project-navigation.js';
 const $ = (s) => document.querySelector(s);
 const el = (tag, text) => {
   const e = document.createElement(tag);
@@ -479,6 +479,10 @@ async function historyPage() {
   actions.replaceChildren();
   status.textContent = '';
   setHeader('历史项目', '查看已生成的文案，或继续未完成的项目。', -1, 'history');
+  const create = el('a', '＋ 新建项目');
+  create.className = 'button primary';
+  create.href = '#new';
+  actions.append(create);
   const items = await api('projects?includeCreations=1');
   if (screen !== here || here.listRead !== read || location.hash !== '#history') return;
   const view = here.historyView ??= createHistoryView(content, id => api(projectPath(id)));
@@ -918,11 +922,6 @@ function render() {
   if (lastStep !== document.querySelector('#steps [aria-current="step"]')?.dataset.step)
     window.scrollTo(0, 0);
 }
-function pendingExcelStep(book) {
-  if (book.stages.title?.excelEdited) return 2;
-  if (book.stages.points?.excelEdited) return 4;
-  if (book.stages.description?.excelEdited) return 5;
-}
 function renderDescription(panel, body, row, state, priorConfirmed) {
   panel.classList.add('description-editor');
   const stage = 'description';
@@ -1016,10 +1015,8 @@ function renderProject() {
   const p = book.project;
   const projectId = book.id;
   const stageIndex = { keywords: 1, title: 2, selling: 3, points: 4, description: 5 };
-  const sellingReady = book.stages.selling?.status === 'confirmed' || Boolean(book.stages.points);
   const listing = confirmedOwnListing(book);
-  const rawCurrentStep = { keywords: 1, title: 2, selling: 3, points: 4, description: 5, complete: listing ? 6 : 5 }[p.flow] ?? 1;
-  const currentStep = p.flow === 'points' && !sellingReady ? 3 : rawCurrentStep;
+  const currentStep = projectFlowStep(book,listing);
   const available = Math.max(
     currentStep,
     book.stages.title?.status === 'confirmed' ? 3 : 0,

@@ -22,6 +22,17 @@ const dockSize = new ResizeObserver(entries => {
   }
 });
 
+export function projectFlowStep({project, stages}, listing) {
+  if (project.flow === 'points' && stages.selling?.status !== 'confirmed' && !stages.points) return 3;
+  return { keywords:1, title:2, selling:3, points:4, description:5, complete:listing ? 6 : 5 }[project.flow] ?? 1;
+}
+
+export function pendingExcelStep({stages}) {
+  if (stages.title?.excelEdited) return 2;
+  if (stages.points?.excelEdited) return 4;
+  if (stages.description?.excelEdited) return 5;
+}
+
 export function clearProjectNavigation() {
   document.querySelector('.project-tools')?.remove();
   document.querySelector('#page-header .history-back')?.remove();

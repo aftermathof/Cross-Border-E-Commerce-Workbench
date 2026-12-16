@@ -39,4 +39,4 @@ description: 在美客多工作台采集站内联想词，结合已选竞品、�
 
 「专业用」「日常使用」等一般用途修饰词可直接勾选，保留用户后续的取舍。当地词和中文释义须含义相符；认证、工业等级、安全性、具体性能和特定环境各自需要本品依据。
 
-[使用入口和脚本](README.md) · [判断方法](references/decision-guide.md) · [字段示例](templates/example.tsv)
+[使用入口和脚本](../维护.md#采集与分析) · [判断方法](references/decision-guide.md) · [字段示例](templates/example.tsv)

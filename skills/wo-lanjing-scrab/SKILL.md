@@ -26,4 +26,4 @@ description: 工作台通过蓝鲸补采竞品时，在 Ego Lite 筛选候选，
 
 ## 操作参考
 
-[使用入口和脚本](README.md) · [判断方法](references/decision-guide.md) · [字段示例](templates/example.tsv)
+[使用入口和脚本](../维护.md#采集与分析) · [判断方法](references/decision-guide.md) · [字段示例](templates/example.tsv)

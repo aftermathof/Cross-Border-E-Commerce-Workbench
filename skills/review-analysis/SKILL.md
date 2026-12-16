@@ -25,4 +25,4 @@ description: 按商品采集、补采或重新分析美客多和 Amazon 买家�
 
 ## 操作参考
 
-[使用入口和脚本](README.md) · [判断方法](references/decision-guide.md) · [字段示例](templates/example.tsv)
+[使用入口和脚本](../维护.md#采集与分析) · [判断方法](references/decision-guide.md) · [字段示例](templates/example.tsv)

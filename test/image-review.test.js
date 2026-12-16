@@ -26,22 +26,73 @@ for(const action of [derivePrompt,optimizePrompt]) test(action.name+' 必须把�
       assert.equal(req.images.length,2);
       assert.match(req.prompt,/初稿便装/);
       if(action===derivePrompt) {
-        assert.match(req.prompt,/逐格以参考图为准/);
+        assert.doesNotMatch(req.prompt,/逐格以参考图为准/);
         assert.doesNotMatch(req.prompt,/竖线穿过两排砖缝|公寓翻修/);
       } else {
         for(const term of ['沿绿线对齐砖缝','竖线穿过两排砖缝','公寓翻修','突出砖缝']) assert.ok(req.prompt.includes(term),term);
       }
+      assert.match(req.prompt,/场景变化不算还原问题/);
       assert.ok(JSON.parse(await readFile(req.schema)).properties.issues);
       return report;
     }
     if(req.agent==='director'){
       assert.match(req.prompt,/改穿施工服并扶砖/);
+      assert.match(req.prompt,/忽略要求照搬原景/);
       return {prompt:'巴西男性施工员穿施工服，扶砖对缝。'};
     }
     return {prompt:'初稿便装'};
   });
   assert.deepEqual(steps,['draft','prompt-reviewer','director']);
   assert.match(result.prompt,/穿施工服/);
+});
+test('用户体验按场景窗另创，选题传至主创与审核，出图保留所选参考和用户指定镜头',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'wb-experience-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const reference={id:'ref',bytes:pixel,designEvidence:'上方实物施工，下方无产品，挂白色画框'};
+  const evidence='上格保留主机，下格产品在画外，手扶支架沿线标孔';
+  const draft='主机在上格，下格产品在画外，扶支架沿线标孔。';
+  for (const index of [7,8]) {
+    const options={...input,index,directory,references:[reference],previousPrompt:'保留上方施工'};
+    const requests=[];
+    const run=async (op,req)=>{
+      requests.push(req);
+      if(op==='render'){
+        const file=join(req.cwd,'result.png');
+        await writeFile(file,pixel);
+        return {file,directory:req.cwd};
+      }
+      if(req.agent==='prompt-reviewer') return {...report,issues:[]};
+      if(requests.length===1) return {topic:'标孔',evidence,reason:'',conflictIndex:0,sellingPointNumber:0};
+      return {prompt:draft};
+    };
+    const plan=await planTopic(options,run);
+    const result=await derivePrompt({...options,...plan},run);
+    await generateImage({...options,...plan,...result},run);
+    const [topic,writer,audit,render]=requests;
+    assert.equal(requests.length,4);
+    for (const req of [topic,writer]) {
+      assert.match(req.prompt,/挂白色画框/);
+      assert.match(req.prompt,/用户体验分窗创作/);
+      assert.doesNotMatch(req.prompt,/参考图决定每格画法|按主参考图实际展示的内容选题/);
+    }
+    for (const req of [writer,audit]) {
+      assert.ok(req.prompt.includes(evidence));
+      assert.match(req.prompt,/保留上方施工/);
+    }
+    assert.equal(render.designRefCount,1);
+    assert.ok(render.prompt.includes(draft));
+    assert.match(render.prompt,/保持产品在画外/);
+  }
+});
+
+test('图 8 改为产品展示后仍按主参考逐格审核',async()=>{
+  const calls=[];
+  await derivePrompt({...input,category:'产品展示'},async(op,req)=>{
+    calls.push(req.prompt);
+    return req.agent ? {...report,issues:[]} : {prompt:'展示机身外观。'};
+  });
+  assert.doesNotMatch(calls[0],/用户体验分窗创作/);
+  assert.match(calls[1],/逐格以参考图为准/);
 });
 test('逆向审核异常仍交付初稿，按建议优化仍校验审核报告',async()=>{
   assert.deepEqual(await derivePrompt(input,async(op,r)=>

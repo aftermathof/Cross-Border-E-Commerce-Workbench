@@ -34,6 +34,28 @@ test('九个默认图位按新强规则顺序逐行读取 Skill 规则，换类�
   assert.ok(!changed.includes('多小图组合'));
 });
 
+test('自由创作只用可选的本品实拍，保留目标市场，空想法或空建议不调用模型',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'wb-idea-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const photo=join(directory,'product.png');
+  await writeFile(photo,pixel);
+  const input={...options,index:11,category:'产品展示',directory,ownPhotos:[photo],
+    project:{...options.project,market:'MX'},prompt:'庭院里的商品，右上角写标题'};
+  let calls=0;
+  const run=async (op,{images,prompt})=>{
+    calls++;
+    assert.equal(op,'analyze');
+    assert.deepEqual(images.map(file=>basename(file)),['own-product-1.png']);
+    assert.match(prompt,/墨西哥西班牙语/);
+    assert.match(prompt,/庭院里的商品，右上角写标题/);
+    return {prompt:'庭院背景，右上角写标题，侧光。'};
+  };
+  await assert.rejects(derivePrompt({...input,prompt:'  '},run),/请填写/);
+  await assert.rejects(optimizePrompt({...input,suggestion:''},run),/请填写/);
+  await derivePrompt(input,run);
+  assert.equal(calls,1);
+});
+
 test('分类短槽位绑定到真实附件，乱序仍能还原原图编号，读不到的图单独返回', async () => {
   const ids = ['505114407aa6679ee170fa873f5908c9','62cff4f0c2efeda8c65e42ffab9481d2'];
   const references = ids.map(id=>({id,bytes:pixel}));

@@ -53,9 +53,9 @@ def set_gallery_image_cases(book, cases):
 def archived_category(item, case):
     category = item.get("imageCategory")
     if case.get("kind") == "own" and category == "主图与产品展示":
-        key = re.fullmatch(r"own:.+:([1-9])", item.get("key", ""))
+        key = re.fullmatch(r"own:.+:([1-9]\d*)", item.get("key", ""))
         index = item.get("position") or (int(key[1]) if key else None)
-        if isinstance(index, int) and 1 <= index <= 9:
+        if isinstance(index, int) and index >= 1:
             return image_category(category, index)
     return image_category(category) or "待分类"
 

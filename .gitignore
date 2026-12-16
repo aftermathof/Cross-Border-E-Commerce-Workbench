@@ -4,8 +4,6 @@ projects/*
 !projects/.gitkeep
 __pycache__/
 *.pyc
-debug.log
-/.pake-server.log
 /案例库/
 
 # Local editor settings and chat history

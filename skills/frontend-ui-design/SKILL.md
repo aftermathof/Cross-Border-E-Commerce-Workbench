@@ -49,4 +49,4 @@ description: 修改美客多工作台页面或交互时，沿用当前设计规�
 
 验收时从实际页面走一遍受影响的步骤，检查提交后的状态、刷新后的项目数据和键盘焦点。竞品弹窗见[竞品面板测试](../../test/workbench-competitor-panel.test.js)，第七步见[本品入库测试](../../test/workbench-case-panel.test.js)。
 
-[界面入口](README.md) · [状态字段示例](templates/example.tsv)
+[界面入口](../维护.md#前端) · [状态字段示例](templates/example.tsv)

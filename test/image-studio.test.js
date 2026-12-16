@@ -6,6 +6,7 @@ import { access, copyFile, readFile, mkdtemp, rm, writeFile } from 'node:fs/prom
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as generation from '../skills/image-generation/scripts/engine.js';
+import JSZip from 'jszip';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWorkbenchApp } from '../lib/workbench-app.js';
@@ -16,6 +17,85 @@ import { execute } from '../skills/wo-mercado-workbench/scripts/run.js';
 const reviewPass = {sellingPoint:'与选题一致',scene:'符合项目',comparison:'已核对参考图',issues:[]};
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADElEQVR4nGP8zwACAAYIAQFazwZIAAAAAElFTkSuQmCC','base64');
 const productPhoto = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGNkYGhgYGBgYgADAAWqAITDD4JjAAAAAElFTkSuQmCC','base64');
+
+test('自由创作从第十张开始，不用参考图即可扩写、按建议优化、确认生成和入库', {
+  skip:process.env.WORKBENCH_EGO_TEST !== '1'
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(),'wb-free-image-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const book = await createProjectWithListing({projectsDir:root,name:'自由创作验收',market:'br',category:'MLB5412',price:120});
+  const cases = (action,data)=>runCaseAction(action,data,{casesDir:join(root,'案例')});
+  const requests = [];
+  const run = async (op,{prompt,images,cwd})=>{
+    requests.push({op,prompt,images});
+    if (op==='analyze') return {prompt:requests.length===1 ? '清晨露台，背景绿植，柔光。' : '黄昏露台，背景绿植，右侧留白。'};
+    const file = join(cwd,'preview.png');
+    await writeFile(file,productPhoto);
+    return {file,directory:cwd};
+  };
+  const imageEngine = Object.fromEntries(['derivePrompt','optimizePrompt','generateImage']
+    .map(method=>[method,options=>generation[method](options,run)]));
+  const server = createWorkbenchApp({root,cases,imageEngine}).listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const browser = await launchEgoTestBrowser();
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror',error=>errors.push(error.message));
+  const button = name=>page.getByRole('button',{name,exact:true});
+  const field = key=>page.locator('[data-draft-key="'+key+'"]');
+  await page.goto('http://127.0.0.1:'+server.address().port+'/#images/'+encodeURIComponent(book.id));
+  await button('第 9 张').click();
+  assert.ok(await button('生成提示词').isDisabled());
+  await button('更多').click();
+  await page.getByText('第 10 张 · 自由创作').waitFor();
+  assert.equal(await page.locator('.slot-ref-picker, [data-ref-pick="10"]').count(),0);
+  assert.ok(await button('优化提示词').isDisabled());
+  assert.equal(await page.locator('.image-editor textarea').count(),1);
+  await field('prompt').fill('清晨露台');
+  await button('优化提示词').click();
+  await field('suggestion').waitFor();
+  assert.equal(await field('prompt').inputValue(),'清晨露台，背景绿植，柔光。');
+  await field('prompt').fill('黄昏露台，背景绿植。');
+  await field('suggestion').fill('右侧留白');
+  assert.ok(await button('确认提示词并生成图片').isDisabled());
+  await button('按建议优化提示词').click();
+  await page.waitForFunction(()=>document.querySelector('[data-draft-key="prompt"]')?.value==='黄昏露台，背景绿植，右侧留白。');
+  assert.deepEqual(requests.map(item=>item.op),['analyze','analyze']);
+  await field('prompt').fill('黄昏露台，背景绿植，右侧留白，逆光。');
+  await button('确认提示词并生成图片').click();
+  await button('确认这张图').click();
+  await button('第 10 张成品图入库').click();
+  await button('确认入库').click();
+  await button('第 10 张成品图出库').waitFor();
+  assert.deepEqual(requests.map(item=>item.images),[[],[],[]]);
+  assert.match(requests[0].prompt,/清晨露台/);
+  assert.match(requests[1].prompt,/黄昏露台，背景绿植。.*右侧留白/);
+  assert.match(requests[2].prompt,/黄昏露台，背景绿植，右侧留白，逆光。/);
+  await button('更多').click();
+  await page.getByText('第 11 张 · 自由创作').waitFor();
+  assert.equal(await field('prompt').inputValue(),'');
+  await field('prompt').fill('雪地');
+  await page.reload();
+  await page.getByText('第 11 张 · 自由创作').waitFor();
+  assert.equal(await field('prompt').inputValue(),'雪地');
+  await button('第 10 张 ✓').click();
+  await button('第 10 张成品图出库').waitFor();
+  assert.equal(await field('prompt').inputValue(),'黄昏露台，背景绿植，右侧留白，逆光。');
+  const saved = await readProject(book.file,{readOnly:true});
+  assert.equal(saved.imageStudio.slots.length,11);
+  assert.equal(saved.imageStudio.slots[9].confirmedPrompt,'黄昏露台，背景绿植，右侧留白，逆光。');
+  await button('提前结束生图').click();
+  await button('恢复生图').waitFor();
+  assert.ok(await button('更多').isDisabled());
+  const download = page.waitForEvent('download');
+  await button('打包下载图片 ZIP').click();
+  const zip = await JSZip.loadAsync(await readFile(await (await download).path()));
+  assert.deepEqual(Object.keys(zip.files),['10-产品展示.png']);
+  assert.deepEqual(await zip.file('10-产品展示.png').async('nodebuffer'),productPhoto);
+  assert.deepEqual(errors,[]);
+});
 
 test('从生图页面选美客多和 Amazon 参考、优化出图并入库，刷新读回最新确认稿', {
   skip:process.env.WORKBENCH_EGO_TEST !== '1'

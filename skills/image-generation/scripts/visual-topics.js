@@ -39,7 +39,7 @@ export function imageCopyRule(project) {
 }
 
 function checkSlot(index,category) {
-  if (!Object.hasOwn(categoryPurpose,category) || !Number.isInteger(index) || index<1 || index>9)
+  if (!Object.hasOwn(categoryPurpose,category) || !Number.isSafeInteger(index) || index<1)
     throw Error('图片类别或图位无效。');
   if ((index===1) !== (category==='主图')) throw Error('第 1 张固定为主图，其他图位只可选产品展示、产品对比或用户体验。');
 }
@@ -67,8 +67,10 @@ export async function globalImageRequirements() {
   return skillSection('生图全局要求');
 }
 
-export async function creativeWorkflow() {
-  return skillSection('单图创作顺序');
+export async function creativeWorkflow({category} = {}) {
+  const workflow = await skillSection('单图创作顺序');
+  if (category !== '用户体验') return workflow;
+  return workflow + '\n' + await skillSection('用户体验分窗创作');
 }
 
 async function skillSection(heading) {
@@ -247,7 +249,7 @@ export async function planTopic(options,run) {
   const {brief,prior} = topicContext({...options, secondaryRefFocus: focus});
   if (!cappedRefs.length) throw Error('请先为当前类型选用参考图。');
   const [assignment,requirements,workflow] = await Promise.all([
-    slotAssignment(options),globalImageRequirements(),creativeWorkflow()
+    slotAssignment(options),globalImageRequirements(),creativeWorkflow(options)
   ]);
   const detail=isDetail(options);
   return withVisualAnalysis(detailSchema(topicSchema,detail),run,async (temp,analyze)=>{
@@ -257,8 +259,10 @@ export async function planTopic(options,run) {
     const designSummary = summarizeSelectedDesignRefs(cappedRefs, designs, focus);
     const request=[
       purposeRule(options),detail ? detailInstructions+' 有主题时 topic 明确写出主体和具体部位。' : '',
-      '按主参考图实际展示的内容选题，优先遵从用户本次手写要求。topic 用简短中文命名。与 prior 核对是否已有同一主题，图 4 与图 5 讲两个独立卖点。',
-      'evidence 记录参考图的可见画法和结果。对比图逐区列出分区、格数、标签和效果。sellingPointNumber 可选用与画面对应的本品卖点编号，没有就填 0。',
+      options.category === '用户体验'
+        ? '按用户体验分窗创作选题。evidence 逐窗写位置、产品是否入镜和最终镜头。无产品的场景窗写新用途或新步骤、动作与可见结果，勿抄录原景。与 prior 比较新方案，重复时先换任务或步骤。'
+        : '按主参考图实际展示的内容选题。evidence 记录参考图的可见画法和结果。对比图逐区列出分区、格数、标签和效果。',
+      '优先遵从用户本次手写要求。topic 用简短中文命名。与 prior 核对是否已有同一主题，图 4 与图 5 讲两个独立卖点。sellingPointNumber 可选用与画面对应的本品卖点编号，没有就填 0。',
       '本轮只做参考图选题，不审核本品是否具备图示参数、模式、功能或切换方式，不要求补证，不输出资料缺口。找到与既有图位明确重复的主题时，以 conflictIndex 指出图号，其余返回 conflictIndex=0。reason 留空。',
       options.reusingDraft ? '忽略上次保存的稿件，按当前图位任务和主参考从头选题。' : '',
       own.length?'附件是共用的上传素材。独立 Logo 只作首图标识素材，不属于随售物。':'本次无本品实拍。',

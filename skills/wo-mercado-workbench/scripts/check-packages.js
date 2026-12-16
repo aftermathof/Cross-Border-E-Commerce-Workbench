@@ -21,23 +21,21 @@ for (const {name} of folders) {
   try {
     const entry=await readFile(join(dir,'SKILL.md'),'utf8');
     if (!entry.startsWith('---') || !/^name:\s*\S+/m.test(entry) || !/^description:\s*\S+/m.test(entry)) throw Error('缺少 Skill 名称或用途');
-    await checkLinks(join(dir,'SKILL.md'));
     if (!entryOnly.has(name)) {
-      await checkLinks(join(dir,'README.md'));
       for (const section of ['references','templates']) {
         const resources=await readdir(join(dir,section),{withFileTypes:true});
         if (!resources.length) throw Error(section+' 为空');
-        for (const file of resources)
-          if (file.isFile() && file.name.endsWith('.md')) await checkLinks(join(dir,section,file.name));
       }
     }
+    for (const filename of await readdir(dir,{recursive:true}))
+      if (filename.endsWith('.md')) await checkLinks(join(dir,filename));
   } catch (error) {
     console.error(name, error.message);
     failures++;
   }
 }
-for (const filename of ['AGENTS.md','README.md']) {
-  try { await checkLinks(join(skills,'..',filename)); }
+for (const filename of ['../AGENTS.md','../README.md','../业务约定.md','维护.md']) {
+  try { await checkLinks(join(skills,filename)); }
   catch (error) { console.error(filename,error.message); failures++; }
 }
 if (failures) process.exitCode=1;

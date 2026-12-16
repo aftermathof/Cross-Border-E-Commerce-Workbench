@@ -3,13 +3,14 @@ import { confirmAction } from './confirmation-dialog.js';
 import { desktopReminder } from './desktop-reminders.js';
 
 import {
-  imageCategories as categories, slotPreset, slotReferences,
+  imageCategories as categories, slotPreset, slotReferences, isCustomSlot,
   MAX_SLOT_REFERENCES, photoRoleLabels, photoRoles, categoryGuide, refsClaimedByOthers
 } from './image-categories.js';
 
 const inFlight = new Map();
 const completionLabels = {prompt:'提示词已生成', optimize:'提示词已优化', generate:'图片预览已生成'};
 const progress = {
+  addSlot: '正在新增图位',
   classify: '正在为参考图分类',
   setReferenceCategory: '正在保存参考图分类', setReferenceCategories: '正在保存参考图分类',
   prompt: '正在生成中文提示词', optimize: '正在优化提示词', generate: '正在生成预览',
@@ -261,6 +262,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
 
   function selectedSlot() { return state.slots.find(slot => slot.index === active); }
   function effectiveSlot(slot) {
+    if (isCustomSlot(slot.index)) return slot;
     const category = localStorage.getItem(draftPrefix + slot.index + '/type');
     if (state.finished || slot.index === 1 || hasConfirmedImage(slot) ||
         !categories.slice(1).includes(category) || category === slot.category) return slot;
@@ -270,6 +272,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     active = index;
     sessionStorage.setItem(activeKey, String(index));
     message = '';
+    if (isCustomSlot(index)) pickFor = null;
     if (pickFor) {
       pickFor = index;
       group = effectiveSlot(selectedSlot()).category;
@@ -504,6 +507,8 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       classifyStart = operationStart = Date.now();
     }
     const focusKey = opener?.dataset.focus;
+    const fromSlot = active;
+    let added = false;
     const savesSlot = ['prompt', 'optimize', 'generate'].includes(action);
     const slot = savesSlot && effectiveSlot(selectedSlot());
     const key = savesSlot ? textDraftKey(slot) : null;
@@ -552,7 +557,15 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     if (data.index) slotMessages.delete(data.index);
     render();
     try {
-      accept(await request);
+      const result = await request;
+      accept(result);
+      if (action === 'addSlot' && isCurrent() && active === fromSlot) {
+        active = result.slots.at(-1).index;
+        sessionStorage.setItem(activeKey, String(active));
+        pickFor = null;
+        message = '';
+        added = true;
+      }
       if (savesSlot) desktopReminder(completionLabels[action], state.projectName + ' · 第 ' + slot.index + ' 张', {
         hash:'#images/' + encodeURIComponent(id)
       });
@@ -560,7 +573,8 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       if (inPhotos) photoMessage = '';
       if (action === 'confirm') slotMessages.set(data.index,'已确认第 ' + data.index + ' 张。');
     } catch (error) {
-      message = error.message;
+      message = action === 'addSlot' && error.message === '生图操作无效。'
+        ? '请重启本地工作台服务并刷新页面，再新增图位。' : error.message;
       if (isCurrent() && (error.status === 409 || classification)) {
         try {
           accept(await api(metadata));
@@ -587,6 +601,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       }
       if (isCurrent()) {
         render();
+        if (added) content.querySelector('.image-editor [data-draft-key="prompt"]')?.focus();
         if (action === 'resume' && !state.finished) resumeWork();
         if (focusKey && document.activeElement===document.body && (!data.index || data.index===active)) document.querySelector('[data-focus="' + CSS.escape(focusKey) + '"]:enabled')?.focus({preventScroll:true});
       }
@@ -647,6 +662,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     const picker = node('div', undefined, 'gallery-slot-picker');
     const slotButtons = node('div', undefined, 'actions gallery-slot-buttons');
     for (const item of state.slots) {
+      if (isCustomSlot(item.index)) continue;
       const preset = slotPreset(item.index, effectiveSlot(item).category);
       const count = (item.selectedRefs || []).length;
       const btn = button(`${item.index}. ${preset.title}（已选 ${count}）`, () => {
@@ -930,6 +946,8 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
 
   function renderStudio() {
     const slot = effectiveSlot(selectedSlot());
+    const custom = isCustomSlot(slot.index);
+    const needsExpansion = custom && !slot.prompt?.trim();
     const preset = slotPreset(slot.index, slot.category);
     const confirmed = state.slots.filter(hasConfirmedImage).length;
     const totalSlots = state.slots.length;
@@ -962,9 +980,13 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
         pick.setAttribute('aria-busy','true');
         pick.append(node('small',' · 处理中'));
       }
-      pick.title = slotPreset(item.index, displayed.category).title + '（' + displayed.category + '）';
+      pick.title = slotPreset(item.index, displayed.category).title + (isCustomSlot(item.index) ? '' : '（' + displayed.category + '）');
       rail.append(pick);
     }
+    const more = button(tasks.has('addSlot') ? '添加中…' : '更多', () => mutate('addSlot', {}, more), 'image-add-slot');
+    more.title = state.finished ? '请先恢复生图' : '新增第 ' + (totalSlots + 1) + ' 张，自由创作，无需参考图';
+    more.disabled = state.finished || ending() || tasks.has('addSlot');
+    rail.append(more);
     panel.append(rail);
 
     const pair = node('div', undefined, 'image-pair');
@@ -987,7 +1009,9 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     };
     const typeField = node('label', undefined, 'field image-type-field');
     typeField.append(node('span','本张图片类型'), type);
-    editor.append(node('h3', '第 ' + active + ' 张 · ' + preset.title), node('p', '参考规则：' + preset.summary, 'muted slot-preset-hint'), typeField);
+    editor.append(node('h3', '第 ' + active + ' 张 · ' + preset.title),
+      node('p', (custom ? '' : '参考规则：') + preset.summary, 'muted slot-preset-hint'));
+    if (!custom) editor.append(typeField);
 
     // The slot itself holds no picker: it only shows what is already chosen and links upward.
     const chosen = slotReferences(slot, state.refs);
@@ -1059,12 +1083,13 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
 
     const composition = node('div', undefined, 'image-prompt-column');
     composition.append(promptField('提示词', 'prompt', '', 7));
+    if (needsExpansion) composition.classList.add('image-idea');
 
     const commands = node('div', undefined, 'actions');
-    const derive = button('生成提示词', () => mutate('prompt', {
+    const derive = button(custom ? '优化提示词' : '生成提示词', () => mutate('prompt', {
       index:active, prompt:draft.prompt, suggestion:draft.suggestion,
       secondaryRefFocus: chosenIds.length > 1 ? draft.secondaryRefFocus : ''
-    }, derive));
+    }, derive), needsExpansion ? 'primary' : '');
     const suggest = button('按建议优化提示词', () => mutate('optimize', {
       index:active, prompt:draft.prompt, suggestion:draft.suggestion,
       secondaryRefFocus: chosenIds.length > 1 ? draft.secondaryRefFocus : ''
@@ -1080,7 +1105,9 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     composition.append(derive);
     const suggestion = promptField('优化建议', 'suggestion', '', 2);
     commands.append(suggest, generate);
-    editor.append(picker, focusField, composition, suggestion, commands);
+    if (!custom) editor.append(picker, focusField);
+    editor.append(composition);
+    if (!needsExpansion) editor.append(suggestion, commands);
     if (state.listingBlock && !state.finished) editor.append(node('p', state.listingBlock, 'muted'));
 
     const preview = node('div', undefined, 'image-preview');
@@ -1100,7 +1127,8 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       previous.append(photoButton(slot.confirmedPreview, '上次已确认图', {local:true}), node('span', '上次已确认', 'muted'));
       preview.append(previous);
     }
-    pair.append(editor, preview);
+    pair.append(editor);
+    if (!needsExpansion || shown) pair.append(preview);
     panel.append(pair);
 
     const finish = button(state.finished ? '恢复生图' : confirmed === totalSlots ? '完成生图' : '提前结束生图', () =>
@@ -1127,10 +1155,12 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       const writingLocked = locked || Boolean(state.listingBlock);
       const hasPrompt = Boolean(draft.prompt.trim());
       const hasSuggestion = Boolean(draft.suggestion.trim());
-      derive.disabled = writingLocked || !chosenIds.length || (Boolean(slot.prompt?.trim()) && hasPrompt && hasSuggestion);
-      derive.title = state.listingBlock || (!chosenIds.length ? '请先在本图选择 1–2 张参考图' : '');
+      derive.disabled = writingLocked || (custom ? !hasPrompt || (!needsExpansion && hasSuggestion)
+        : !chosenIds.length || (Boolean(slot.prompt?.trim()) && hasPrompt && hasSuggestion));
+      derive.title = state.listingBlock || (!custom && !chosenIds.length ? '请先在本图选择 1–2 张参考图' : '');
       suggest.disabled = writingLocked || !hasPrompt || !hasSuggestion;
-      generate.disabled = writingLocked || !hasPrompt;
+      generate.disabled = writingLocked || !hasPrompt || (custom && (needsExpansion || hasSuggestion));
+      if (custom) generate.title = hasSuggestion ? '请先应用或清空优化建议' : '';
       confirm.disabled = busy || state.finished || !slot.preview || changed || slot.confirmed;
       confirm.textContent = slot.confirmed && !changed ? '已确认' : '确认这张图';
       inventory.disabled = busy || (!slot.archived && (!slot.confirmed || changed));

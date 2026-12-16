@@ -40,7 +40,11 @@ export const categoryPurpose = {
   '用户体验':'展示商品在真实多场景中的应用（可采用多小图组合）或真实模特上手使用体验，画面动作与结果真实可信。'
 };
 
+export const isCustomSlot = index => Number.isSafeInteger(index) && index > slotBlueprint.length;
+
 export function slotPreset(index, category) {
+  if (isCustomSlot(index)) return {index, category:'产品展示', title:'自由创作',
+    summary:'无需参考图。写下想要的画面，优化提示词会补全背景、构图和光线等细节。'};
   const preset = slotBlueprint.find(item => item.index === index) || slotBlueprint[0];
   if (!category || preset.category === category || !Object.hasOwn(categoryPurpose, category)) return preset;
   return {index, category, title:category, summary:categoryPurpose[category]};

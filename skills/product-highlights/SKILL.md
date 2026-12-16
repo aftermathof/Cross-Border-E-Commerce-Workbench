@@ -34,4 +34,4 @@ Amazon 先核对当前 ASIN，按该规格的完整图库顺序逐项取图，�
 
 ## 操作参考
 
-[使用入口和脚本](README.md) · [规格抽取口径](references/decision-guide.md) · [字段示例](templates/example.tsv)
+[使用入口和脚本](../维护.md#采集与分析) · [规格抽取口径](references/decision-guide.md) · [字段示例](templates/example.tsv)

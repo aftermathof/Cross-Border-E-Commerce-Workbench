@@ -42,7 +42,7 @@ test('删除立即隐藏，可切换和刷新，失败时恢复项目，成功�
   const page = await context.newPage();
   const base = 'http://127.0.0.1:' + server.address().port;
   await page.goto(base + '/#history');
-  const link = page.getByRole('link', {name: new RegExp(project.id)});
+  const link = page.locator('.history-card').getByRole('heading').getByRole('link');
   await link.click();
   await page.getByRole('button', {name:'读入 Excel 修改'}).click();
   await page.getByRole('button',{name:'第 1 步 产品信息'}).click();
