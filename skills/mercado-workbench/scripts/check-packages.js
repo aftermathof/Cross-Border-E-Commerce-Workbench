@@ -6,13 +6,26 @@ const skills = fileURLToPath(new URL('../../', import.meta.url));
 const folders = (await readdir(skills,{withFileTypes:true})).filter(entry=>entry.isDirectory());
 const entryOnly = new Set(['eli5','social-scenes','image-generation','image-prompt-reverse']);
 let failures=0;
+let documents=0, links=0;
+const headings=new Map();
 
 async function checkLinks(path) {
+  documents++;
   const content = (await readFile(path,'utf8')).replace(/^```[^\n]*\n[\s\S]*?^```[^\n]*$/gm,'');
   for (const match of content.matchAll(/\[[^\]\n]+\]\(([^)\n]+)\)/gu)) {
-    const target=match[1].split('#')[0];
-    if (target && !/^(?:https?:\/\/|mailto:)/iu.test(target))
-      await access(resolve(dirname(path),target));
+    if (/^(?:https?:\/\/|mailto:)/iu.test(match[1])) continue;
+    links++;
+    const [target,anchor]=match[1].split('#').map(decodeURIComponent);
+    const file=target ? resolve(dirname(path),target) : path;
+    await access(file);
+    if (!anchor || !file.endsWith('.md')) continue;
+    if (!headings.has(file)) {
+      const source=(await readFile(file,'utf8')).replace(/^```[^\n]*\n[\s\S]*?^```[^\n]*$/gm,'');
+      const ids=Array.from(source.matchAll(/^#{1,6}[ \t]+(.+)$/gm), m=>
+        m[1].trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}_ -]/gu,'').replaceAll(' ','-'));
+      headings.set(file,new Set(ids));
+    }
+    if (!headings.get(file).has(anchor)) throw Error(path+' 缺少目标章节 '+match[1]);
   }
 }
 
@@ -39,4 +52,4 @@ for (const filename of ['../AGENTS.md','../README.md','../业务约定.md','维�
   catch (error) { console.error(filename,error.message); failures++; }
 }
 if (failures) process.exitCode=1;
-else console.log(folders.length+' 个 Skill 的入口、模板、参考资料和本地链接检查通过。');
+else console.log(folders.length+' 个 Skill、'+documents+' 份文档、'+links+' 个本地链接及章节引用检查通过。');

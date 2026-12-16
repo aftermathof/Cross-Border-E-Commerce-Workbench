@@ -11,7 +11,7 @@ import { supplierQuestionText } from '../../../public/js/supplement-questions.js
 import { uniqueGalleryImages } from '../../../public/js/gallery-images.js';
 import { indexReviews, themeReviews, reviewCitations, citedThemes } from './review-evidence.js';
 import { usableReviewThemes } from '../../review-analysis/scripts/passages.js';
-import { evidenceExcerpts, mapLimit, packBySize, scooterWheelDimension } from './evidence-packets.js';
+import { evidenceExcerpts, factExcerpts, mapLimit, packBySize, scooterWheelDimension } from './evidence-packets.js';
 import { asksForTestConditions } from './supplier-shortlist.js';
 
 const clean = value => String(value ?? '').replace(/\s+/gu, ' ').trim();
@@ -261,12 +261,9 @@ export async function analyzeBook(book,{ask=askWorkbench,saveReviewBatches,progr
     analyzeReviews(batchRows(book,'评论原文'),project.batch,ask,{
       checkpoints:batchRows(book,'采集进度'),saveBatches:saveReviewBatches,progress
     }),
-    mapLimit(facts,3,async fact=>{
-      const excerpts=await evidenceExcerpts([fact.value],project.name+' · '+fact.field,ask,Math.max(300,Math.floor(6500/facts.length)));
-      return excerpts.length ? {...fact,value:excerpts.join('\n')} : null;
-    }),
+    factExcerpts(facts,project.name,ask),
     mapLimit(cards,3,async card=>{
-      const extracts=await evidenceExcerpts(card.extracts,card.title,ask,4200);
+      const extracts=await evidenceExcerpts(card.extracts,card.title,ask,16000);
       return {...card,extracts};
     })
   ]);
@@ -274,7 +271,7 @@ export async function analyzeBook(book,{ask=askWorkbench,saveReviewBatches,progr
   if (failure) throw failure.reason;
   const [reviewRows,factRows,compactProducts] = extractions.map(result=>result.value);
   const compactFacts=factRows.filter(Boolean);
-  const batches=packBySize(compactProducts,c=>JSON.stringify(c.extracts).length,6500,4);
+  const batches=packBySize(compactProducts,c=>JSON.stringify(c.extracts).length,32000,6);
   if (batches.length) await progress?.(`正在并发比较竞品参数与买家反馈（共 ${batches.length} 批）`);
   const batchOutputs=await mapLimit(batches, 3, async products => {
     const byKey=new Map(products.map(c=>[c.key,c]));

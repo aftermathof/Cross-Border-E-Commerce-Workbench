@@ -61,8 +61,10 @@ export async function mapLimit(items, limit, fn) {
   return results;
 }
 
-export async function factExcerpts(facts, subject, ask) {
-  const budget = Math.max(300, Math.floor(6500 / Math.max(1, facts.length)));
+export async function factExcerpts(facts, subject, ask, budgetTotal=32000) {
+  // A long specification alongside many short replies can fit intact.
+  if (JSON.stringify(facts).length<=budgetTotal) return facts.map(f=>({...f,value:String(f.value)}));
+  const budget = Math.max(300, Math.floor(budgetTotal / Math.max(1, facts.length)));
   const rows = await mapLimit(facts, 3, async fact => {
     const quotes = await evidenceExcerpts([fact.value], subject + ' · ' + fact.field, ask, budget);
     return quotes.length ? {...fact, value: quotes.join('\n')} : null;

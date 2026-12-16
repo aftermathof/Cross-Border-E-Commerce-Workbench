@@ -7,7 +7,6 @@ import { identifierTerms, keywordHasIdentifier } from '../../../public/js/listin
 import { keywordSynonymGroups, applySynonymGroups } from './synonyms.js';
 import { sites } from '../../../lib/mercado-page.js';
 import { isAmazonListing } from '../../../public/js/listing-translation.js';
-import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { verifySpecifications } from '../../five-point-writing/scripts/validate.js';
 import { checkModifier, reviewModifiers } from './modifier-evidence.js';
@@ -87,7 +86,7 @@ export function keywordInputs(project, facts, evidence) {
   const seen = new Set();
   function add(row, label, fragments) {
     const pieces=[];
-    for (const fragment of fragments.flat().filter(hasText)) {
+    for (const fragment of new Set(fragments.flat().filter(hasText))) {
       // Overlap long sections so a phrase spanning a packet boundary remains citable.
       for (let start=0; start<fragment.length; start+=3000) {
         pieces.push(fragment.slice(start,start+3200));
@@ -133,16 +132,16 @@ export function keywordInputs(project, facts, evidence) {
     ({key:'F'+(i+1),id,field,value,source,userValueRevisions,numberLocale,locale,supplierQuestion}))};
 }
 
-async function keywordPrompt(task, input, guidance) {
-  guidance ??= await Promise.all(['references/decision-guide.md','templates/example.tsv'].map(path =>
-    readFile(new URL('../'+path,import.meta.url),'utf8')));
-  return [task,format,listingNumberGuide(input.market),...guidance,
-    '候选词和中文释义一律排除品牌名、系列名和型号代码。根据来源识别未列入 identifiers 的品牌和型号，保留通用品类、接口、技术标准及量值。',JSON.stringify(input)].join('\n');
+function keywordPrompt(task, input) {
+  return [task,format,
+    '按主搜索意图分层。专业用途修饰词译“专业用”，日常用途译“日常使用”，普通用途无需参数证明。认证、精度、安全等须有本品依据。排除品牌、系列、商业型号及译名，保留通用接口、技术标准和量值。',
+    input.sources && listingNumberGuide(input.market),
+    input.sources && '市场原词保留当地连续原文及 sourceKeys；组合拓展须有当地连续 anchor、sourceKeys 和本品 factKeys。具体属性及每个修饰词均须有对应部位的本品依据。单复数择当地有据的单数优先。同义去重，证据充分时通常 12–25 词，排除矛盾项，待核实项放最后。',
+    JSON.stringify(input)].filter(Boolean).join('\n');
 }
 
-async function askForTerms(task, project, facts, input, ask, validate) {
-  const prompt=await keywordPrompt(task,{market:project.market,name:project.name,
-    facts:facts.filter(f=>f.confirmed!==false).map(({field,value})=>({field,value})),...input});
+async function askForTerms(task, project, input, ask, validate) {
+  const prompt=keywordPrompt(task,{market:project.market,name:project.name,...input});
   let correction = '';
   for (let attempt=0; attempt<2; attempt++) {
     const response=await ask(prompt+correction);
@@ -158,35 +157,36 @@ function keywordBatches(sources) {
   const local = sources.filter(source=>source.local);
   if (!local.length) return [];
   const anchor = local.find(source=>source.label.startsWith('商品标题')) || local[0];
-  const batches = packBySize(sources, row=>row.excerpts.join('').length, 9500, 30);
-  return batches.map(group=>group.includes(anchor) ? group : [anchor,...group]);
+  const batches = packBySize(sources, row=>JSON.stringify(row.excerpts).length+row.label.length+64, 40000, 120);
+  return batches.map(group=>group.some(source=>source.local) ? group : [anchor,...group]);
 }
 
 export async function extractKeywords(project, facts, evidence, ask, {reviewWithExisting=false}={}) {
-  const input = keywordInputs(project,facts,evidence);
+  return extractKeywordInputs(project,keywordInputs(project,facts,evidence),ask,{reviewWithExisting});
+}
+
+export async function extractKeywordInputs(project,input,ask,{reviewWithExisting=false}={}) {
   const batches = keywordBatches(input.sources);
   if (!batches.length) throw Error('缺少可定位的目标市场词组，请补采站内联想或同类标题。');
   const factsForPrompt = await factExcerpts(input.facts, project.name, ask);
-  const task='从竞品原文中的场景和操作出发，判断买家会怎样搜索这个商品。逐项读完本包所有来源，按当地原话和已确认的本品事实提词，核心品名单列一次，按场景、需求和改变使用选择的属性给出独立短语，保留部位、数值、单位和条件。词条要能直接接在标题核心品名后。把评论里的动作、说明书句子、包装清单句留在证据栏，term 用买家会搜的配件、属性或用途短语。结合 retained 中各批已收词补足有依据的购买意图，相同词有新出处时可再次引用。只写一句中文释义和一句适用依据。scenes 与 local=false 的资料供判断使用情境，sourceKeys 必须指向 local=true 的目标市场原文。';
+  const task='从竞品原文中的场景和操作出发，判断买家会怎样搜索这个商品。逐项读完本包所有来源，按当地原话和已确认的本品事实提词，核心品名单列一次，按场景、需求和改变使用选择的属性给出独立短语，保留部位、数值、单位和条件。词条要能直接接在标题核心品名后。把评论里的动作、说明书句子、包装清单句留在证据栏，term 用买家会搜的配件、属性或用途短语。只写一句中文释义和一句适用依据。scenes 与 local=false 的资料供判断使用情境，sourceKeys 必须指向 local=true 的目标市场原文。';
   const report = {rows:new Map(),errors:[]};
   const review = async response => {
     try { return await reviewModifiers(Array.isArray(response?.terms)?response.terms:[],input.facts,ask); }
     catch { return new Map(); }
   };
-  const guidance = await Promise.all(['references/decision-guide.md','templates/example.tsv'].map(path =>
-    readFile(new URL('../'+path,import.meta.url),'utf8')));
   const batchReports = await mapLimit(batches, 3, async sources => {
     const evidence = {...input,sources};
     const localReport = {rows:new Map(),errors:[]};
-    const prompt = await keywordPrompt(task,{
+    const prompt = keywordPrompt(task,{
       ...evidence,
       sources:sources.map(({key,label,excerpts,site,local})=>({key,label,excerpts,site,local})),
       facts:factsForPrompt.map(({key,field,value,supplierQuestion})=>({key,field,value,supplierQuestion})),
       retained:[]
-    }, guidance);
+    });
     const response = await ask(prompt);
     inspectTerms(response,evidence,localReport,await review(response));
-    if (localReport.errors.length || !localReport.rows.size) {
+    if (localReport.errors.length || (!localReport.rows.size && (batches.length===1 || response?.terms?.length!==0))) {
       const correction='\n仅修复下列无效词或补所列缺口，返回新增或修复的 terms。已通过的词无须重新生成。没有依据可返回空数组。\n'+
         JSON.stringify({无效词:localReport.errors,缺口:[],已保留:[...localReport.rows.values()].map(row=>row.term)});
       let repaired;
@@ -235,7 +235,7 @@ export async function classifyManualKeywords(project, facts, terms, ask, legacyC
   const input=keywordInputs(project,facts,{});
   const classified=await askForTerms('为用户确认的词组补全分层和标题适用依据。逐词原样返回，不增加同义词。资料不足时标记待核实。sourceKeys 留空。'+
     '可采用的属性、功能和场景词请给出纯品名 anchor 和能证明修饰语的 factKeys。',
-    project,facts,{terms,facts:input.facts},ask,response=>{
+    project,{terms,facts:input.facts},ask,response=>{
       if (!Array.isArray(response?.terms) || response.terms.length!==terms.length) throw Error('请逐一返回用户给出的词组。');
       const returned = new Map(response.terms.map(item=>[norm(item?.term),item]));
       return terms.map(term=>{

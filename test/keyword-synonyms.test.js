@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {keywordSynonymGroups,deduplicateKeywordChanges} from '../skills/keyword-research/scripts/synonyms.js';
 import {extractKeywords} from '../skills/keyword-research/scripts/terms.js';
 import {createProject,commitProject,readProject} from '../lib/project-workbook.js';
-import {execute} from '../skills/wo-mercado-workbench/scripts/run.js';
+import {execute} from '../skills/mercado-workbench/scripts/run.js';
 
 const project={market:'mx',name:'吹风机',localName:'Secadoras de cabello'};
 const base={zh:'吹风机',layer:'核心',fit:'可采用',intent:'品类主体',searchIntent:'寻找吹干头发的整机',reason:'当地同类品名',origin:'市场原词'};
@@ -19,7 +19,7 @@ function replyFor(prompt, keep, aliases) {
 
 test('整批提词结束后跨来源包比较不同用字的同义品名，采用证据里的代表词',async()=>{
   const first='secadora de cabello',second='secadora de pelo';
-  const evidence={suggestions:Array.from({length:32},(_,i)=>({站点:'MX',关键词:i===31 ? second : i===0 ? first : 'nombre'+i,输入词:'q'+i}))};
+  const evidence={suggestions:Array.from({length:122},(_,i)=>({站点:'MX',关键词:i===121 ? second : i===0 ? first : 'nombre'+i,输入词:'q'+i}))};
   let batches=0,reviews=0;
   const ask=async prompt=>{
     if (prompt.includes('所有候选关键词的语义同义关系')) {
@@ -27,7 +27,7 @@ test('整批提词结束后跨来源包比较不同用字的同义品名，采�
       return replyFor(prompt,first,[second]);
     }
     const term=batches++===0 ? first : second;
-    return {terms:[phrase(term,{sourceKeys:[term===first ? 'K1' : 'K32']})]};
+    return {terms:[phrase(term,{sourceKeys:[term===first ? 'K1' : 'K122']})]};
   };
   const result=await extractKeywords(project,[],evidence,ask);
   assert.ok(batches>=2);
@@ -60,7 +60,7 @@ test('首次提词和重新分析都将最后一件竞品详情末尾的有效�
       })};
     };
     await execute({root,file:book.file,action:'supply',data:{reanalyzeKeywords}},null,{ask});
-    assert.ok(packets>1);
+    assert.equal(packets,1);
     const saved=await readProject(book.file);
     const chosen=saved.sheets.关键词.filter(row=>row.active && !row.superseded);
     assert.deepEqual(new Set(chosen.map(row=>row.term)),new Set(['secador',term]));

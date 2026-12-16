@@ -36,6 +36,11 @@ export async function writingInput(material, userSpecifications, ask) {
     points:copy(material.points)
   };
   if (material.peerPassages) input.peerPassages=await readWritingSections(material.peerPassages,'excerpt',focus,ask);
-  if (material.competitorTitles) input.competitorTitles=await readWritingSections(material.competitorTitles,'title',focus,ask);
+  if (material.competitorTitles) {
+    // Keep search intent and buyer language without passing competing specs as title material.
+    input.analysis = material.analysis.map(({id,scene,need,dimension})=>({id,scene,need,dimension}));
+    input.reviewThemes = material.reviewThemes.map(({id,theme,scene,excerpt})=>({id,theme,scene,excerpt}));
+    input.competitorTitles=await readWritingSections(material.competitorTitles,'title',focus,ask);
+  }
   return input;
 }

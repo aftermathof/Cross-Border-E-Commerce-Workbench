@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execute } from '../skills/wo-mercado-workbench/scripts/run.js';
+import { execute } from '../skills/mercado-workbench/scripts/run.js';
 import { createWorkbenchApp } from '../lib/workbench-app.js';
 import { runWorkbookPython, trashProject } from '../lib/project-workbook.js';
 
@@ -159,7 +159,7 @@ test('新版工作流保留失败来源并在补资料、标题、五点处等�
           analysis: [{ productKey:'P1',sceneKey:'N1', dimension:'电压', competitorValue:'未披露', impact:'电源兼容性', finding:'双方供电规格待核实' }]
         };
       if (prompt.includes('根据用户刚确认的本品资料')) {
-        const id=JSON.parse(prompt.slice(prompt.indexOf('[{"id":')).split('\n来源规则')[0])[0].id;
+        const id=JSON.parse(prompt.slice(prompt.indexOf('[{"id":')))[0].id;
         return {updates:[{id,ownValue:'220 V',impact:'适用 220 V 电源',finding:'竞品电压未披露'}]};
       }
       if (prompt.includes('从竞品原文中的场景和操作出发'))
@@ -183,7 +183,7 @@ test('新版工作流保留失败来源并在补资料、标题、五点处等�
           feature:'调速', benefit:'选择出风强度', factIds:[], reason:'等待用户取舍'
         }]};
       }
-      if (prompt.includes('JSON {points:[{text,zh,type:')) {
+      if (prompt.includes('写 5–7 条五点描述')) {
         const material = JSON.parse(prompt.split('\n').findLast(x => x.startsWith('{"product":')));
         assert.ok(!material.keywords.some(k => k.term === 'portátil'));
         assert.ok(!material.sellingCandidates.some(row=>row.point==='本品支持调节风速'));

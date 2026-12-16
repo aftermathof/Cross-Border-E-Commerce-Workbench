@@ -617,11 +617,14 @@ def affected(stage, ref, before, after):
     return False
 
 
-def mark_review(state, changes, *, title_only=False):
+def mark_review(state, changes, *, title_only=False, keywords_for_title=False):
     for name,stage in state["stages"].items():
         inputs = changes
-        if title_only and name in ("selling", "points", "description"):
-            inputs = [change for change in changes if change[0] != "标题:current"]
+        if name in ("selling", "points", "description"):
+            if title_only:
+                inputs = [change for change in inputs if change[0] != "标题:current"]
+            if keywords_for_title:
+                inputs = [change for change in inputs if not change[0].startswith("关键词:")]
         matches = [ref for ref,before,after in inputs if affected(stage,ref,before,after)]
         if matches:
             stage["status"] = "review"
@@ -860,7 +863,8 @@ def apply_commit(state, req):
         invalid("写作阶段无效。")
     title_stage = stages.get("title")
     title_only = isinstance(title_stage,dict) and title_stage.get("titleOnlyRevision") is True
-    mark_review(state,changes,title_only=title_only)
+    mark_review(state,changes,title_only=title_only,
+                keywords_for_title=req.get("keywordsForTitleOnly") is True and "keywords" in stages)
     for key,sheet in STAGES.items():
         if key not in stages:
             continue

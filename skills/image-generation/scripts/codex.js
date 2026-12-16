@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
+import { traceStream } from '../../../lib/run-trace.js';
 import { readdir, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { imageSourceFiles } from './media.js';
-import { workbenchCodexModel } from '../../../lib/codex-model.js';
+import { codexSelection } from '../../../lib/codex-model.js';
 
 function cleanMessage(value) {
   return String(value || '').replace(/Bearer\s+\S+|sk-[A-Za-z0-9_-]{12,}/giu, '***').slice(0, 500);
@@ -44,10 +45,11 @@ function codexGenerateHeader({images = [], productCount, designRefCount = 0, lim
 // Images are attached by the client before inference. The model needs no file or shell access.
 export async function runCodex({cwd, prompt, images = [], schema, generate = false, productCount, designRefCount = 0, limitedViewpoints = false, packedOwn = false, secondaryRefFocus = ''}) {
   const files = await imageSourceFiles(cwd,images);
-  const args = ['exec', '--model', workbenchCodexModel, '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules',
+  const {model,effort} = codexSelection();
+  const args = ['exec', '--model', model, '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules',
     '-s', 'read-only', '--disable', 'shell_tool', '--disable', 'apps', '--disable', 'plugins',
     '--disable', 'hooks', '--disable', 'multi_agent', '--disable', 'view_image',
-    '-c', 'web_search="disabled"', '-c', 'project_doc_max_bytes=0', '-c', 'model_reasoning_effort="medium"',
+    '-c', 'web_search="disabled"', '-c', 'project_doc_max_bytes=0', '-c', 'model_reasoning_effort='+JSON.stringify(effort),
     generate ? '--enable' : '--disable', 'image_generation', '--json'];
   if (schema) args.push('--output-schema', schema);
   for (const image of files) args.push('--image', image);
@@ -84,9 +86,11 @@ export async function runCodex({cwd, prompt, images = [], schema, generate = fal
         resolve({threadId, message});
       });
     child.stdin.on('error', () => {});
-    child.stdin.end(generate
+    const input = generate
       ? codexGenerateHeader({images, productCount, designRefCount, limitedViewpoints, packedOwn, secondaryRefFocus}) + '\n' + prompt
-      : prompt);
+      : prompt;
+    traceStream(child,input);
+    child.stdin.end(input);
   });
 }
 

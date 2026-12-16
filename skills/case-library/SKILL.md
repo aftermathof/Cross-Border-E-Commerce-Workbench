@@ -5,7 +5,7 @@ description: 在美客多工作台按商品、栏目或图位入库、更新、�
 
 # 品类案例库
 
-第二步的竞品入库和第七步的本品入库由[工作流](../wo-mercado-workbench/scripts/case-actions.js)发起。两者都从已保存项目回读商品，不接受命令行直接提交归档文案。工作流通过 `runCaseAction(action, payload)` 调用品类库。
+第二步的竞品入库和第七步的本品入库由[工作流](../mercado-workbench/scripts/case-actions.js)发起。两者都从已保存项目回读商品，不接受命令行直接提交归档文案。工作流通过 `runCaseAction(action, payload)` 调用品类库。
 
 独立查询可在项目根目录运行 `node lib/case-library.js <action>`，从标准输入传 UTF-8 JSON，标准输出返回 JSON。市场填 `br` 或 `mx`，`categoryId` 取自项目已核实的末级类目。归档还需中文 `categoryName`，可传当地名称 `localName`。
 

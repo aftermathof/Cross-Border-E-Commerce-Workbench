@@ -71,6 +71,14 @@ function slotBrief({project, category, index, topic, evidence, priorSlots = [], 
   const task = activeSlotTask(index,category);
   if (!project?.name?.trim()) throw Error('项目缺少本品名称。');
   const language = marketLanguage(project);
+  const otherSlots = priorSlots.filter(row => row.index !== index && (!row.category || row.category===category))
+    .map(({index,category,topic,prompt}) => ({index,category,topic,prompt}));
+  const styles = styleSlots.filter(row=>row.index!==index && row.prompt).map(({index,category,prompt})=>{
+    const same = otherSlots.find(row=>row.index===index && row.prompt===prompt);
+    if (!same) return {index,category,prompt};
+    same.confirmedStyle = true;
+    return {index,category,promptFrom:'otherSlots 同图位 confirmedStyle 项'};
+  });
   return JSON.stringify({
     index,
     ...task,
@@ -89,9 +97,8 @@ function slotBrief({project, category, index, topic, evidence, priorSlots = [], 
     sellingPoints: project.sellingPoints,
     listingCopy: project.listingCopy,
     research: project.research,
-    otherSlots: priorSlots.filter(row => row.index !== index && (!row.category || row.category===category))
-      .map(({index,category,topic,prompt}) => ({index,category,topic,prompt})),
-    styleSlots: styleSlots.filter(row=>row.index!==index && row.prompt).map(({index,category,prompt})=>({index,category,prompt}))
+    otherSlots,
+    styleSlots: styles
   });
 }
 

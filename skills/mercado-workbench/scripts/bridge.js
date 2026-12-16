@@ -1,21 +1,24 @@
 import { createInterface } from 'node:readline';
 import { useParentScheduler } from '../../../lib/model-queue.js';
+import { traceWorker } from '../../../lib/run-trace.js';
+import { withModel } from '../../../lib/model-choice.js';
 import { readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 const dir = process.argv[2];
 let pending;
 async function execute() {
-  const request = JSON.parse(await readFile(join(dir, 'request.json'), 'utf8'));
+  const {modelChoice,...request} = JSON.parse(await readFile(join(dir, 'request.json'), 'utf8'));
   let result;
   try {
-    const value =
-      request.action === 'probe'
-        ? { available: true }
-        : await (await import('./run.js')).execute(request, dir, process.send ? {
-            sliceMs: Infinity,
-            onProgress: progress => process.send({progress}),
-            onCreated: created => process.send({created})
-          } : {});
+    const value = await withModel(modelChoice,async ()=>{
+      if (request.action === 'probe') return {available:true};
+      const workflow = await import('./run.js');
+      return workflow.execute(request, dir, process.send ? {
+        sliceMs: Infinity,
+        onProgress: progress => process.send({progress}),
+        onCreated: created => process.send({created})
+      } : {});
+    });
     result = { value };
   } catch (e) {
     result = { error: e.message, status: e.status };
@@ -29,7 +32,7 @@ async function execute() {
 }
 if (process.send) {
   if (process.argv.includes('--parent-model-queue')) useParentScheduler();
-  await execute();
+  await traceWorker(execute);
   // Flush IPC after the receipt is durable. A shared CDP socket can keep this worker alive.
   await new Promise((resolve, reject) => process.send({finished:true}, error => error ? reject(error) : resolve()));
   process.exit(0);

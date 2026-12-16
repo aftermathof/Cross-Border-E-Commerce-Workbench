@@ -9,10 +9,10 @@ import { createWorkbenchApp } from '../lib/workbench-app.js';
 import { runCaseAction } from '../lib/case-library.js';
 import { readProject } from '../lib/project-workbook.js';
 import { runWorkbenchCLI } from '../lib/workbench-cli.js';
-import { execute } from '../skills/wo-mercado-workbench/scripts/run.js';
+import { execute } from '../skills/mercado-workbench/scripts/run.js';
 import { exampleDescription, exampleMapping, exampleTerm, exampleTitle } from './fixtures/listing-material.js';
 
-test('历史卖点打开即按已勾选和未勾选分组，切换后保留原组内顺序和证据', {
+test('历史卖点按勾选状态分组，切换后保留原组内顺序且不显示悬浮提示', {
   skip: process.env.WORKBENCH_EGO_TEST !== '1'
 }, async t => {
   const server=createWorkbenchApp().listen(0,'127.0.0.1');
@@ -41,7 +41,7 @@ test('历史卖点打开即按已勾选和未勾选分组，切换后保留原�
   assert.deepEqual(await sellingTitles(chosen),['后盖可拆卸','随附三脚架']);
   assert.equal(await chosen.locator('small').last().innerText(),'支架可用于固定设备');
   assert.deepEqual(await sellingTitles(pending),['采用电池供电']);
-  assert.match(await pending.locator('button').getAttribute('title'),/本品证据：本品采用电池供电/u);
+  assert.equal(await page.locator('.selling-candidates button[title]').count(),0);
   await pending.locator('button').click();
   assert.equal(await count.innerText(),'已选 3 / 3');
   assert.deepEqual(await sellingTitles(chosen),['采用电池供电','后盖可拆卸','随附三脚架']);
@@ -226,7 +226,7 @@ test(
       ['加长电源线', '插座较远也能灵活使用', 'Cabo longo para movimentar o secador com liberdade. Alcance o espelho mesmo com a tomada distante.']
     ];
     const materialFrom = prompt => JSON.parse(prompt.split('\n').findLast(line => line.startsWith('{') && line.includes('"product":')));
-    let titleCalls = 0;
+    let titleCalls = 0, sellingCalls = 0;
     let pointsCalls = 0;
     let descCalls = 0;
     const translatedInputs = [];
@@ -265,7 +265,7 @@ test(
             missing:[{productKey:'P1',sceneKey:'N1',dimension:'电压',field:'电压',supplierQuestion:'这款吹风机的额定电压是多少伏？',decisionImpact:'决定能否连接家用插座'}],
             analysis:[{productKey:'P1',sceneKey:'N1',dimension:'电压',competitorValue:'未披露',impact:'电源兼容性',finding:'现有证据不足'}] };
         if (prompt.includes('根据用户刚确认的本品资料')) {
-          const id=JSON.parse(prompt.slice(prompt.indexOf('[{"id":')).split('\n来源规则')[0])[0].id;
+          const id=JSON.parse(prompt.slice(prompt.indexOf('[{"id":')))[0].id;
           return {updates:[{id,ownValue:'220 V',impact:'适用 220 V 电源',finding:'竞品电压未披露'}]};
         }
         if (prompt.includes('从竞品原文中的场景和操作出发'))
@@ -311,6 +311,7 @@ test(
       }
         if (prompt.includes('核验候选卖点与本品原文')) return {supported:JSON.parse(prompt.split('\n').find(line=>line.startsWith('[{"number":'))).map(c=>c.number)};
         if (prompt.includes('提取本批卖点候选')) {
+          sellingCalls++;
           await firstSelling.promise;
           const material = materialFrom(prompt);
           return {candidates: [...features.map(([feature, benefit],index) => {
@@ -323,7 +324,7 @@ test(
             benefit:'备选方向', factIds:[]
           }]};
         }
-        if (prompt.includes('JSON {points:[{text,zh,type:')) {
+        if (prompt.includes('写 5–7 条五点描述')) {
           const material = materialFrom(prompt);
           if (++pointsCalls === 1) await firstPoints.promise;
           assert.equal(material.sellingCandidates.length, 6);
@@ -846,6 +847,7 @@ w.save(sys.argv[1])`, file, sheet, text, zh]);
     await translation.waitFor();
     await button('确认详细描述').click();
     await heading('本品入库').waitFor();
+    await listing('五点描述').locator('li').first().waitFor();
     assert.deepEqual(await listing('五点描述').locator('li').allTextContents(),excelPoints.split('\n'));
     assert.equal(await listing('详细描述').locator('p').textContent(),exampleDescription.text);
 
@@ -857,19 +859,30 @@ w.save(sys.argv[1])`, file, sheet, text, zh]);
     assert.equal(await listing('详细描述').locator('p').textContent(),excelDescription);
     assert.equal(descCalls,3);
     await step(2).click();
+    const priorCopy = await readProject(file);
+    const previousCalls = [sellingCalls,pointsCalls,descCalls];
     await terms.fill('secador leve');
     await button('确认关键词并重新生成标题').click();
     await heading('标题 · 待确认').waitFor();
     assert.equal(titleCalls, 5);
-    await step(4).click();
-    await heading('候选卖点 · 待复核').waitFor();
-    await step(5).click();
-    const savedPoints = page.getByRole('heading',{name:/^五点描述 · (已确认|待复核)$/});
-    await savedPoints.waitFor();
-    assert.ok(await savedPoints.locator('xpath=ancestor::section[1]').innerText().then(value => value.includes(features[0][2])));
-    await step(6).click();
-    assert.ok(await step(7).isDisabled());
-    assert.equal(await heading('本品入库').count(), 0);
+    const draft = await readProject(file);
+    assert.equal(draft.stages.title.status,'draft');
+    await button('确认标题').click();
+    await heading('标题 · 已确认').waitFor();
+    const confirmed = await readProject(file);
+    assert.notEqual(confirmed.sheets.标题[0].version,priorCopy.sheets.标题[0].version);
+    for (const snapshot of [draft,confirmed]) {
+      assert.equal(snapshot.project.sellingContext,priorCopy.project.sellingContext);
+      for (const [stage,sheet] of [['selling','卖点提取'],['points','五点'],['description','详细描述']]) {
+        assert.deepEqual(snapshot.stages[stage],priorCopy.stages[stage]);
+        assert.deepEqual(snapshot.sheets[sheet],priorCopy.sheets[sheet]);
+      }
+    }
+    assert.deepEqual([sellingCalls,pointsCalls,descCalls],previousCalls);
+    await step(7).click();
+    await heading('本品入库').waitFor();
+    assert.equal(await listing('标题').locator('p').innerText(),exampleTitle.text);
+    assert.equal(await listing('详细描述').locator('p').textContent(),excelDescription);
     assert.deepEqual(errors, []);
   }
 );

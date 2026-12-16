@@ -10,7 +10,7 @@ import { evaluate as points } from '../skills/five-point-writing/scripts/validat
 import { evaluate as description } from '../skills/detailed-description/scripts/validate.js';
 import { createProject, commitProject, readProject } from '../lib/project-workbook.js';
 import { runCaseAction } from '../lib/case-library.js';
-import { execute } from '../skills/wo-mercado-workbench/scripts/run.js';
+import { execute } from '../skills/mercado-workbench/scripts/run.js';
 import { exampleTitle, exampleDescription, examplePoints } from './fixtures/listing-material.js';
 
 test('历史稿的当地正文按目标市场复核数值，保留中文和型号原样', () => {
@@ -201,6 +201,22 @@ test('写作保存前反馈冲突，校正后生成一版，连续失败保留�
   for (const sheet of ['详细描述','版本记录','案例引用']) assert.deepEqual(reopened.sheets[sheet],saved.sheets[sheet]);
 });
 
+test('巴西装箱清单只翻译一次，保留三脚架量值，不再匹配本品量程',async()=>{
+  const {translateDescription}=await import('../skills/detailed-description/scripts/translate.js');
+  const zh='随箱清单\n三脚架 ×1（1.2 米）';
+  const text='Itens inclusos\nTripé ×1 (1,2 m)';
+  let calls=0;
+  const result=await translateDescription(zh,{market:'br',facts:[{field:'量程',value:'30 米'}]},async prompt=>{
+    calls++;
+    assert.match(prompt,/pt-BR/);
+    assert.match(prompt,/小数符「,」/);
+    assert.doesNotMatch(prompt,/量程|省略该数值/);
+    return {translations:[text]};
+  },()=>{});
+  assert.equal(calls,1);
+  assert.deepEqual(result,{zh,text});
+});
+
 test('墨西哥详情按手改中文生成只读译文，失败不改稿，确认只接受对应版本', async t => {
   const root = await mkdtemp(join(tmpdir(),'wb-description-mx-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
@@ -213,17 +229,20 @@ test('墨西哥详情按手改中文生成只读译文，失败不改稿，确�
   const run = (action, data, ask) => execute({action, file:book.file,root,
     data:{stage:'description',expectedRevision:book.revision,...data}},null,{ask});
   await assert.rejects(run('confirm',{}), /生成翻译/);
-  const zh = '先将头发分区。\n\n从后颈开始吹干。';
+  const zh = '先将头发分区。\n\n三脚架 ×1（1.2 米）';
   const request = {descriptionMode:'translate', zh};
-  await assert.rejects(run('write',request,async()=>({translations:['Falta un párrafo.']})), /翻译未通过/);
+  await assert.rejects(run('write',request,async()=>({translations:['Falta un párrafo.']})), /未返回完整译文/);
   assert.equal((await readProject(book.file)).revision,book.revision);
-  const translations = ['Divide el cabello en secciones.', 'Empieza a secarlo por la nuca.'];
+  const translations = ['Divide el cabello en secciones.', 'Trípode ×1 (1.2 m)'];
+  let translationsRequested=0;
   book = await run('write',request,async prompt=>{
+    translationsRequested++;
     assert.match(prompt,/墨西哥西班牙语（es-MX）/);
     assert.ok(prompt.includes(JSON.stringify(zh.split('\n\n'))));
     return {translations,zh:'不能覆盖原稿。'};
   });
   const row = book.sheets.详细描述.find(r=>r.id==='current');
+  assert.equal(translationsRequested,1);
   assert.equal(row.zh,zh);
   assert.equal(row.text,translations.join('\n\n'));
   assert.ok(book.sheets.案例引用.some(r=>r.version===row.version && r.pointId==='p1'));

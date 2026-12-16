@@ -1,5 +1,5 @@
 ---
-name: wo-lanjing-scrab
+name: lanjing-scrab
 description: 工作台通过蓝鲸补采竞品时，在 Ego Lite 筛选候选，用紫鸟核对目标市场官网价格，按已核实商品 ID 导出并保存批次断点。
 ---
 

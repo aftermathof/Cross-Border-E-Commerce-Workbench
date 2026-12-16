@@ -14,6 +14,7 @@ import { desktopReminder, desktopRemindersEnabled, setupDesktopReminders } from 
 import { renderProductSections, stepUpdatedAt } from './project-details.js';
 import { newCategoryFields } from './category-fields.js';
 import { createHistoryView } from './history-view.js';
+import { clearModelChoice, clearProjectModels, modelHeaders, modelPicker } from './model-picker.js';
 import { clearProjectNavigation, projectNavigation, pinProjectAction, projectFlowStep, pendingExcelStep } from './project-navigation.js';
 const $ = (s) => document.querySelector(s);
 const el = (tag, text) => {
@@ -66,10 +67,10 @@ async function api(path, opts) {
   if (!r.ok) throw Object.assign(Error(v.error || '请求失败'), { status: r.status });
   return v;
 }
-const post = (path, data = {}) =>
+const post = (path, data = {}, headers = {}) =>
   api(path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(data)
   });
 
@@ -306,7 +307,7 @@ function openNew() {
   f.className = 'form-grid';
   const footer = el('div');
   footer.className = 'full form-footer actions right-actions';
-  footer.append(start);
+  footer.append(modelPicker(['new'],'开始调研'),start);
   for (const field of [file, facts]) field.parentElement.classList.add('full');
   facts.className = 'tall';
   file.parentElement.append(el('small', '支持 DOCX、PDF、MD 和 TXT，最大 10 MB。'));
@@ -349,7 +350,8 @@ function openNew() {
       if (file.files[0]) fd.append('file', file.files[0]);
       start.disabled = true;
       status.textContent = '正在提交调研';
-      const {job} = await api('projects', { method: 'POST', body: fd });
+      const {job} = await api('projects', { method: 'POST', body: fd, headers:modelHeaders(['new']) });
+      if (screen === here) clearModelChoice(['new']);
       trackJobReminder(job, 'create');
       if (screen === here) location.hash = '#history';
       else if (location.hash === '#history') await historyPage();
@@ -403,7 +405,10 @@ function setStatus(text, tone) {
 const deletePrefix = 'workbench.trash.';
 const deletionUpdates = new BroadcastChannel('workbench.project-deletions');
 function refreshAfterDeletion(id, deleted) {
-  if (deleted) clearImageDrafts(id);
+  if (deleted) {
+    clearImageDrafts(id);
+    clearProjectModels(id);
+  }
   if (deleted && location.hash.startsWith('#images/') && decodeURIComponent(location.hash.slice(8)) === id)
     location.replace('#images');
   else if (location.hash === '#images' || location.hash === '#history') navigate();
@@ -856,14 +861,15 @@ async function followArchive(here, operation, data, submission, callback) {
 
 function action(a, data = {}, cb) {
   if (!book) return;
+  const headers = modelHeaders([book.id,history.state?.step]);
   if (isArchive(a)) {
     if (!cb) status.textContent = jobLabel(a,data.stage,data.operation);
-    return followArchive(screen,a,data,post(projectPath(book.id)+'/'+a,{expectedRevision:book.revision,...data}),cb);
+    return followArchive(screen,a,data,post(projectPath(book.id)+'/'+a,{expectedRevision:book.revision,...data},headers),cb);
   }
   const descriptionFlow = data.descriptionMode || (a === 'confirm' && data.generateDescription);
   return runTask(() => post(projectPath(book.id) + (descriptionFlow ? '/description/' : '/') + a, {
     expectedRevision: book.revision, ...data
-  }), a, data, cb);
+  },headers), a, data, cb);
 }
 function caseChoice(parent, stage) {
   let selection;
@@ -1035,6 +1041,7 @@ function renderProject() {
     viewed = index;
     render();
   }});
+  document.querySelector('.project-tools').prepend(modelPicker([projectId,step],steps[step]));
   const layout = el('div');
   layout.className = 'layout';
   content.append(layout);
@@ -1224,7 +1231,8 @@ function renderProject() {
         form.set('file',selected);
         form.set('expectedRevision',book.revision);
         file.value = '';
-        return runTask(()=>api(projectPath(projectId)+'/import-supplier-replies',{method:'POST',body:form}),'importSupplierReplies');
+        return runTask(()=>api(projectPath(projectId)+'/import-supplier-replies',
+          {method:'POST',body:form,headers:modelHeaders([projectId,step])}),'importSupplierReplies');
       };
     } else {
       s.append(el('p','当前没有待补问题。'));
@@ -1424,12 +1432,6 @@ function renderProject() {
           if (summary && summary.length < label.length) choiceText(chip, summary, label);
           else choiceText(chip, label, summary || candidate.decisionStage || source);
           chip.setAttribute('aria-pressed', String(chosen.has(candidate.id)));
-          const tip = [
-            candidate.decisionStage && '决策环节：' + candidate.decisionStage,
-            candidate.feature && '解决方案：' + sellingCopyText(candidate.feature),
-            candidate.proof && '本品证据：' + (candidate.factQuotes?.map(q=>[q.supplierQuestion,q.quote].filter(Boolean).join(' ')).join('\n') || candidate.proof)
-          ].filter(Boolean).join('\n');
-          if (tip) chip.title = tip;
           (chosen.has(candidate.id) ? tags : pending).append(item);
           if (candidate.id===focusId) focusedChip=chip;
         }

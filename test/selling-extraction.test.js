@@ -4,7 +4,7 @@ import {
   sellingProductFacts, bindManualSellingEvidence, prepareSellingCandidates as extract,
   selectedSellingCandidates, confirmSellingCandidates, sellingConfirmationFacts
 } from '../skills/selling-point-candidates/scripts/extract.js';
-import { sceneComparisons } from '../skills/wo-mercado-workbench/scripts/writing-input.js';
+import { sceneComparisons } from '../skills/mercado-workbench/scripts/writing-input.js';
 import { sellingCopyText } from '../public/js/selling-selection.js';
 
 const own = Array.from({ length: 9 }, (_, i) => ({
@@ -256,7 +256,7 @@ test('初次和显式重提逐字读取全部竞品适用栏目，前批已有�
   const peers=Array.from({length:n},(_,i)=>({
     id:'peer'+i,batch:'b',平台:'美客多',标题:'商品'+i,
     页面要点:['商品'+i+'的第一点','商品'+i+'的第二点'],
-    详细描述:('Descrição '+i+' 😀.\n').repeat(i===0 ? 1700 : 240).trimEnd()
+    详细描述:('Descrição '+i+' 😀.\n').repeat(i===0 ? 3700 : 240).trimEnd()
   }));
   peers.push({id:'end',batch:'b',平台:'Amazon',页面要点:['Last model',tail],详细描述:'Amazon 排除的详情'});
   current.sheets.官网竞品=[...peers,{...peers[0],id:'old',batch:'old'},{...peers[1],id:'withdrawn',superseded:true}];
@@ -301,6 +301,64 @@ test('初次和显式重提逐字读取全部竞品适用栏目，前批已有�
     current.project.sellingContext=result.signature;
     current.sheets.卖点提取=result.rows;
   }
+});
+
+test('二十件竞品按商品合并，同一买家引文和相同核验内容只发一次',async()=>{
+  const current=structuredClone(book);
+  const peers=Array.from({length:20},(_,i)=>({
+    id:'peer'+i,batch:'b',平台:'美客多',商品ID:'MLB'+(10000+i),标题:'商品'+i,
+    页面要点:'首句'+i,详细描述:'原文'.repeat(2500)+'尾句'+i
+  }));
+  current.sheets.官网竞品=peers;
+  const productId=peers.at(-1).商品ID;
+  current.sheets.竞品分析=['安装','固定'].map(dimension=>({
+    id:dimension,batch:'b',dimension,productId,reviewThemeIds:['theme']
+  }));
+  current.sheets.评论原文=[
+    {id:'r',batch:'b',商品ID:productId,评论原文:'The bracket slips.'},
+    {id:'theme',batch:'b',商品ID:productId,kind:'reviewTheme',reviewIds:['r'],theme:'支架滑动'}
+  ];
+  const report='规格说明'.repeat(2200)+'本品特性0';
+  current.sheets.本品资料[0].value=report;
+  const seen=[];let batches=0,audits=0,reviews=0;
+  const result=await extract(current,async(prompt,phase)=>{
+    const input=JSON.parse(prompt.split('\n').at(-1));
+    if (phase==='正在核验候选卖点的本品依据') {
+      audits++;
+      assert.equal(input.length,1);
+      return {supported:[1]};
+    }
+    assert.notEqual(phase,'正在综合各批候选卖点','完全相同的候选无需再排序');
+    assert.equal(input.facts[0].value,report);
+    batches++;
+    seen.push(...input.peerPassages);
+    reviews+=input.reviewThemes.length;
+    if(input.reviewThemes.length) {
+      assert.equal(input.comparisons.length,2);
+      assert.ok(input.peerPassages.some(row=>row.productId===productId));
+    }
+    return {candidates:[raw(0)]};
+  });
+  assert.ok(batches<=3);
+  assert.equal(audits,1);
+  assert.equal(reviews,1);
+  assert.deepEqual(seen.map(r=>r.excerpt),peers.flatMap(p=>[p.页面要点,p.详细描述]));
+  assert.equal(result.rows.length,1);
+});
+
+test('电池容量不能推断多小时续航，附有时长原句的同一说法仍送交核验',async()=>{
+  const current=structuredClone(book);
+  const point='单块电池可以连续工作数小时';
+  const claims=['容量 4000 mAh','持续工作时间为 5 小时'].map((quote,i)=>{
+    current.sheets.本品资料[i].value=quote;
+    return {...raw(i),point,factQuotes:[{factId:'f'+i,quote}]};
+  });
+  const result=await prepareSellingCandidates(current,async()=>({candidates:claims}),items=>{
+    assert.deepEqual(items.map(c=>c.proof[0].quote),['持续工作时间为 5 小时']);
+    return [1];
+  });
+  assert.equal(result.rows.length,1);
+  assert.equal(result.rows[0].proof,'持续工作时间为 5 小时');
 });
 
 test('卖点只继承同批用户核实且仍勾选的原词与释义', () => {

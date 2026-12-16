@@ -23,7 +23,17 @@ test('超长栏目逐段读取，同一主题下每个商品和每段尾句均�
     for (const part of passages) received.set(part.sourceId,(received.get(part.sourceId) || '')+part.text);
     return {readings:passages.map(p=>({number:p.number,summary:'本段最后内容',quotes:[p.text.slice(-8)]}))};
   });
-  assert.ok(calls>1);
+  assert.ok(calls>1 && calls<=3);
+  const duplicates=Array.from({length:8},(_,i)=>({...sections[0],sourceId:'same-'+i}));
+  let chars=0;
+  const shared=await readWritingSections(duplicates,'excerpt','商品',async prompt=>{
+    const {passages}=JSON.parse(prompt.split('\n').at(-1));
+    chars+=passages.reduce((sum,p)=>sum+p.text.length,0);
+    return {readings:passages.map(p=>({number:p.number,summary:'共同要点',quotes:[p.text.slice(-8)]}))};
+  });
+  assert.equal(chars,sections[0].excerpt.length);
+  assert.deepEqual(shared.map(row=>row.sourceId),duplicates.map(row=>row.sourceId));
+  assert.ok(shared.every(row=>row.readings.at(-1).quotes[0].endsWith('第0件末句')));
   for (const [i,row] of sections.entries()) {
     assert.equal(received.get(row.sourceId),rows[i].详细描述);
     assert.equal(readings[i].sourceId,row.sourceId);
@@ -160,7 +170,7 @@ test('标题和详情按版本保存引用，详情遇到网络问题由 Codex �
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
   const { createProject, commitProject } = await import('../lib/project-workbook.js');
-  const { execute } = await import('../skills/wo-mercado-workbench/scripts/run.js');
+  const { execute } = await import('../skills/mercado-workbench/scripts/run.js');
   const root = await mkdtemp(join(tmpdir(), 'wb-category-methods-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const [stage, sheet, copy] of [['title','标题',exampleTitle], ['description','详细描述',exampleDescription]]) {
@@ -182,6 +192,8 @@ test('标题和详情按版本保存引用，详情遇到网络问题由 Codex �
         const material = JSON.parse(prompt.split('\n').findLast(line => line.startsWith('{"product":')));
         assert.deepEqual(material.iterationMethods.map(m=>m.id),[methodId]);
         assert.equal(material.categoryRules,undefined);
+        assert.doesNotMatch(prompt,/蓝鲸属于参考数据|划线原价|离线校验|SKILL\.md/);
+        if (stage==='title') assert.doesNotMatch(prompt,/倒数第二段|写全品牌|随箱配件标题/);
         assert.equal(Boolean(material.previous),revision);
         if (stage==='title') assert.deepEqual(material.competitorTitles,[{id:'peer-title',platform:'美客多',market:'BR',title:'Secador de cabelo com difusor'}]);
         return {...copy,usedMethodIds:revision ? [methodId] : [],...(stage==='title' && {inputIds:['peer-title']})};
@@ -217,7 +229,7 @@ test('写作入口读取五点方法和模板，隔离旧批材料，错误引�
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
   const { createProject, commitProject } = await import('../lib/project-workbook.js');
-  const { execute } = await import('../skills/wo-mercado-workbench/scripts/run.js');
+  const { execute } = await import('../skills/mercado-workbench/scripts/run.js');
   const root = await mkdtemp(join(tmpdir(), 'wb-copy-review-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   let book = await createProject({

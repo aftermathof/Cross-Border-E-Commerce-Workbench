@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { traceStream } from '../../../lib/run-trace.js';
+import { selectedModel } from '../../../lib/model-choice.js';
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -31,7 +33,9 @@ function jsonLines(text) {
 }
 
 async function runAgy({cwd, prompt, schema, timeoutMs}) {
-  const args = ['--model',hydrogenModel,...modelEffortArgs(hydrogenModel,'high'),'--sandbox','--mode','accept-edits',
+  const choice = selectedModel();
+  const model = choice?.provider === 'Antigravity' ? choice.model : hydrogenModel;
+  const args = ['--model',model,...modelEffortArgs(model,'high'),'--sandbox','--mode','accept-edits',
     '--settings',JSON.stringify(settings),'--disable-slash-commands','--input-format','stream-json',
     '--output-format','stream-json','--print-timeout',Math.ceil(timeoutMs / 1000) + 's'];
   if (schema) args.push('--json-schema', typeof schema === 'string' ? schema : JSON.stringify(schema));
@@ -63,6 +67,7 @@ async function runAgy({cwd, prompt, schema, timeoutMs}) {
       if (['EPIPE', 'EOF'].includes(error.code)) return;
       reject(error);
     });
+    traceStream(child,prompt);
     child.stdin.end(JSON.stringify({event:'user',message:{content:prompt}}) + '\n');
   });
 }

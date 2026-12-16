@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { createWorkbenchApp } from '../lib/workbench-app.js';
 import { createProject, commitProject, readProject, readStudioImage } from '../lib/project-workbook.js';
 import { runCaseAction } from '../lib/case-library.js';
-import { execute } from '../skills/wo-mercado-workbench/scripts/run.js';
+import { execute } from '../skills/mercado-workbench/scripts/run.js';
 
 const reviewPass = {sellingPoint:'与选题一致',scene:'符合项目',comparison:'已核对参考图',issues:[]};
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADElEQVR4nGP8zwACAAYIAQFazwZIAAAAAElFTkSuQmCC','base64');
@@ -103,12 +103,23 @@ test('自由创作从第十张开始，不用参考图即可扩写、按建议�
   await button('第 10 张 ✓').waitFor({state:'detached'});
   assert.equal(await button('删除第 9 张').count(),0);
   await page.reload();
-  await button('第 11 张').click();
+  await button('第 10 张').click();
   assert.equal(await field('prompt').inputValue(),'雪地');
   await button('更多').click();
-  await page.getByText('第 12 张 · 自由创作').waitFor();
+  await page.getByText('第 11 张 · 自由创作').waitFor();
   const after = await readProject(book.file,{readOnly:true});
   assert.deepEqual(after.imageStudio.slots.slice(9).map(slot=>slot.index),[11,12]);
+  for (const n of [11,10]) {
+    await button('删除第 '+n+' 张').click();
+    await button('确认删除').click();
+    await button('第 '+n+' 张').waitFor({state:'detached'});
+  }
+  await button('更多').click();
+  await page.getByText('第 10 张 · 自由创作').waitFor();
+  assert.equal(await field('prompt').inputValue(),'');
+  await page.reload();
+  await page.getByText('第 10 张 · 自由创作').waitFor();
+  assert.equal(await button('第 11 张').count(),0);
   const {cases: archivedCases} = await cases('list',{market:'br',categoryId:book.project.categoryId});
   assert.ok(archivedCases.some(item=>item.archivedImages?.some(image=>image.position===10)));
   assert.deepEqual(errors,[]);
@@ -233,7 +244,7 @@ test('从生图页面选美客多和 Amazon 参考、优化出图并入库，刷
   await refCard(amazonCover).getByRole('button',{name:/入库/u}).waitFor();
   assert.equal((await cases('list',scope)).cases.some(item=>item.id===stored.id),false);
   await page.getByRole('link',{name:'切换项目'}).click();
-  const card = page.locator('.history-card').filter({hasText:book.id});
+  const card = page.locator('.history-card').filter({has:page.getByTitle(book.id,{exact:true})});
   await card.getByText('已确认 1 / 9 张',{exact:true}).waitFor();
 });
 

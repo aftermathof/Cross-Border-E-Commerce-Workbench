@@ -1,6 +1,6 @@
 # Workbench 项目规则
 
-适用于全部市场、品类、新建、续跑、重分析与工作簿重建。按[业务入口](skills/wo-mercado-workbench/SKILL.md)定位动作，只读取相关 Skill 和下表对应的业务约定。工程启动与工作表见 [README](README.md)。项目同名 Skill 以本仓库为准。
+适用于全部市场、品类、新建、续跑、重分析与工作簿重建。按[业务入口](skills/mercado-workbench/SKILL.md)定位动作，只读取相关 Skill 和下表对应的业务约定。工程启动与工作表见 [README](README.md)。项目同名 Skill 以本仓库为准。
 
 | 涉及操作 | 必读约定 |
 | --- | --- |

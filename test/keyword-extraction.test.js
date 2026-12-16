@@ -2,7 +2,7 @@ import { keywordCandidateChecked, keywordRepresentatives } from '../public/js/ke
 import { normalizeMarketingKeyword } from '../public/js/keyword-marketing.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { keywordEvidence } from '../skills/wo-mercado-workbench/scripts/run.js';
+import { keywordEvidence } from '../skills/mercado-workbench/scripts/run.js';
 import { canUseInListing, classifyManualKeywords, extractKeywords, keywordExtractionChanges, keywordInputs, storedKeywordFit } from '../skills/keyword-research/scripts/terms.js';
 
 const project={market:'br',name:'吹风机'};

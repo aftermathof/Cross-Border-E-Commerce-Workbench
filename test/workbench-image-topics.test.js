@@ -225,12 +225,13 @@ test('换类后按当前任务选题，同一次逆向与写稿共用模型回�
 test('重组复用逐图记录，只读取缺少分析的原图并保持主次顺序',async()=>{
   const references=[{id:'old',bytes:pixel,designEvidence:'原图观察'},{id:'new',bytes:pixel}];
   const saved=[];
-  const draft=await derivePrompt({...options,references,saveDesigns:rows=>saved.push(...rows)},async(op,req)=>{
+  const draft=await derivePrompt({...options,references,styleSlots:options.priorSlots,saveDesigns:rows=>saved.push(...rows)},async(op,req)=>{
     if(req.agent==='prompt-reviewer') return reviewPass;
     if(req.images.length && req.agent!=='director') {
       assert.equal(req.images.length,1);
       return {observations:[{number:2,evidence:'新图观察'}]};
     }
+    assert.equal(req.prompt.split('白天清楚可见').length-1,1);
     assert.ok(req.prompt.indexOf('原图观察')<req.prompt.indexOf('新图观察'));
     return {prompt:JSON.stringify({prompt:'组合新旧参考图'})};
   });

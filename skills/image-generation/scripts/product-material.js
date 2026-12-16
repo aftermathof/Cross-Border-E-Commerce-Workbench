@@ -3,7 +3,7 @@ import { selectedSellingCandidates, sellingProductFacts } from '../../selling-po
 import { keywordCandidateChecked } from '../../../public/js/keyword-number.js';
 import { activeResearchRows } from '../../../lib/competitor-archive.js';
 import { usableComparisons, usableReviewThemes } from '../../review-analysis/scripts/passages.js';
-import { sceneComparisons } from '../../wo-mercado-workbench/scripts/writing-input.js';
+import { sceneComparisons } from '../../mercado-workbench/scripts/writing-input.js';
 
 export const listingFields = {title:'标题',points:'五点',description:'详细描述'};
 

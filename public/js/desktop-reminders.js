@@ -7,7 +7,7 @@ export function desktopRemindersEnabled() {
 export function desktopReminder(title, body, {test = false, hash} = {}) {
   if (!desktopRemindersEnabled() || (!test && !document.hidden && document.hasFocus())) return;
   try {
-    const notification = new Notification(title, {body});
+    const notification = new Notification(title, {body, icon: '/app-icon.png'});
     notification.onclick = () => {
       window.focus();
       if (hash) location.hash = hash;

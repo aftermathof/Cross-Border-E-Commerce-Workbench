@@ -3,11 +3,16 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { removeModelTemp } from '../../../lib/codex-model.js';
+import { removeModelTemp, workbenchCodexModel } from '../../../lib/codex-model.js';
 import { MAX_SLOT_REFERENCES, categoryPurpose, slotPreset } from '../../../public/js/image-categories.js';
 import { productAttachments, referenceAttachment } from './media.js';
 import { comparisonGuide, referenceDesigns, summarizeSelectedDesignRefs } from './reference-designs.js';
 import { runCodex } from './codex.js';
+import { runModel } from '../../../lib/model-queue.js';
+import { traceModel } from '../../../lib/run-trace.js';
+import { classificationDefault } from '../../../public/js/model-defaults.js';
+import { selectedModel, withModel } from '../../../lib/model-choice.js';
+import { createImageRunner } from './providers.js';
 
 export { categoryPurpose };
 
@@ -104,14 +109,18 @@ export async function slotAssignment({index,category}, guide) {
   return `第 ${index} 张（默认顺序定位：${row.title}）已改为「${category}」类别。按本批调研、链接成稿和本品依据，从当前类别选定不重复的主题。可参考：\n${candidates.join('\n')}`;
 }
 
-export async function withVisualAnalysis(schema, run, analyze) {
+export async function withVisualAnalysis(schema, run, analyze, defaultModel) {
+  if (!run && selectedModel()) run = createImageRunner();
   const temp = await mkdtemp(join(tmpdir(),'workbench-image-analysis-'));
   try {
     const file = join(temp,'schema.json');
     await writeFile(file,JSON.stringify(schema));
     return await analyze(temp,(images,prompt,schemaFile=file,agent)=>{
       const request = {cwd:temp,images,schema:schemaFile,prompt,agent};
-      return run ? run('analyze',request) : runCodex(request);
+      if (run) return run('analyze',request);
+      const choice = defaultModel || {provider:'Codex',model:workbenchCodexModel,effort:'medium'};
+      return runModel(choice.provider,false,()=>traceModel({...choice,images,prompt,agent:agent || '分析'},
+        ()=>withModel(choice,()=>runCodex(request))));
     });
   } finally { await removeModelTemp(temp); }
 }
@@ -202,7 +211,7 @@ export async function classifyReferences({references,onProgress},run) {
         }
       }
       return rows;
-    });
+    },classificationDefault);
   } catch (error) {
     if (rows.length) error.partialClassifications = rows;
     throw error;

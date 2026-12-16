@@ -1,6 +1,7 @@
 import { photoButton } from './competitor-panel.js';
 import { confirmAction, trashIconMarkup } from './confirmation-dialog.js';
 import { desktopReminder } from './desktop-reminders.js';
+import { clearModelChoice, modelHeaders, modelPicker } from './model-picker.js';
 
 import {
   imageCategories as categories, slotPreset, slotReferences, isCustomSlot,
@@ -322,6 +323,8 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     return false;
   }
 
+  // Slot IDs remain stable for drafts and archives. Visible numbers follow the current order.
+  const slotNumber = index => state.slots.findIndex(slot=>slot.index===index)+1;
   function selectedSlot() { return state.slots.find(slot => slot.index === active); }
   function effectiveSlot(slot) {
     if (isCustomSlot(slot.index)) return slot;
@@ -361,8 +364,8 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     else localStorage.removeItem(key);
   }
 
-  async function submitBackground(payload) {
-    let response = await post(endpoint,{...payload,background:true});
+  async function submitBackground(payload,headers) {
+    let response = await post(endpoint,{...payload,background:true},headers);
     while (response.job) {
       await new Promise(resolve=>setTimeout(resolve,500));
       response = await api(endpoint+'/jobs/'+response.job,{cache:'no-store'});
@@ -371,12 +374,13 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
   }
 
   async function classify() {
+    const headers = modelHeaders([id,'classify']);
     const skipped = new Set();
     const pending = () => state.refs.filter(ref => !isClassified(ref) && !skipped.has(ref.id));
     const postBatch = async refIds => {
       for (let busyWaits = 0, retries = 0;;) {
         try {
-          return await submitBackground({action:'classify', refIds, revision:state.revision});
+          return await submitBackground({action:'classify', refIds, revision:state.revision},headers);
         } catch (error) {
           if (error.status !== 409) throw error;
           if (/正在处理图片/u.test(error.message)) {
@@ -570,8 +574,10 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     }
     const focusKey = opener?.dataset.focus;
     const fromSlot = active;
+    const position = data.index && slotNumber(data.index);
     let added = false;
     const savesSlot = ['prompt', 'optimize', 'generate'].includes(action);
+    const headers = savesSlot && modelHeaders([id,'image',data.index]);
     const slot = savesSlot && effectiveSlot(selectedSlot());
     const key = savesSlot ? textDraftKey(slot) : null;
     const typeKey = savesSlot && draftPrefix + slot.index + '/type';
@@ -589,7 +595,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
         if (choice.error) throw choice.error;
       }
       if (classification) return classify();
-      const submit = savesSlot ? submitBackground : payload=>post(endpoint,payload);
+      const submit = savesSlot ? payload=>submitBackground(payload,headers) : payload=>post(endpoint,payload);
       const send = () => upload ? upload() : submit({
         ...data, ...(savesSlot ? {category:slot.category} : {}), action, revision:state.revision,
         renderRevision:state.slots.find(item=>item.index===data.index)?.renderRevision
@@ -611,6 +617,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       }
       if (typeKey && localStorage.getItem(typeKey) === slot.category) localStorage.removeItem(typeKey);
       if (action === 'deleteSlot') {
+        clearModelChoice([id,'image',data.index]);
         const prefix = draftPrefix + data.index + '/';
         for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) localStorage.removeItem(key);
         sessionStorage.removeItem(draftPrefix + 'refs/' + data.index);
@@ -633,13 +640,16 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
         message = '';
         added = true;
       }
-      if (savesSlot) desktopReminder(completionLabels[action], state.projectName + ' · 第 ' + slot.index + ' 张', {
+      if (savesSlot) desktopReminder(completionLabels[action], state.projectName + ' · 第 ' + position + ' 张', {
         hash:'#images/' + encodeURIComponent(id)
       });
       if (inGallery) galleryMessage = '';
       if (inPhotos) photoMessage = '';
-      if (action === 'confirm') slotMessages.set(data.index,'已确认第 ' + data.index + ' 张。');
-      if (action === 'deleteSlot') message = '已删除第 ' + data.index + ' 张。';
+      if (action === 'confirm') slotMessages.set(data.index,'已确认第 ' + position + ' 张。');
+      if (action === 'deleteSlot') {
+        slotMessages.clear();
+        message = '已删除第 ' + position + ' 张。';
+      }
     } catch (error) {
       message = ['addSlot','deleteSlot'].includes(action) && error.message === '生图操作无效。'
         ? '请重启本地工作台服务并刷新页面，再修改图位。' : error.message;
@@ -651,7 +661,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       }
       if (data.index) {
         slotMessages.set(data.index,message);
-        if (active !== data.index) status.textContent = '第 '+data.index+' 张：'+message;
+        if (active !== data.index) status.textContent = '第 '+position+' 张：'+message;
         message = '';
       }
       if (inPhotos) { photoMessage = message; message = ''; }
@@ -714,6 +724,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       return panel;
     }
     const toolbar = node('div', undefined, 'actions image-gallery-controls');
+    toolbar.append(modelPicker([id,'classify'],'参考图分类'));
     if (state.refs.some(ref => ref.libraryOnly)) {
       const label = node('label', undefined, 'image-ref-target');
       const select = node('select');
@@ -953,19 +964,19 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
   }
   async function downloadConfirmed() {
     if (packing) return;
-    const slots = state.slots.filter(hasConfirmedImage).sort((a,b) => a.index - b.index);
+    const slots = state.slots.map((slot,i)=>({slot,position:i+1})).filter(({slot})=>hasConfirmedImage(slot));
     packing = true;
     downloadNotice = '正在打包…';
     syncDownload();
     try {
       await import('../vendor/jszip/jszip.min.js');
       const zip = new window.JSZip();
-      for (const slot of slots) {
+      for (const {slot,position} of slots) {
         const response = await fetch(slot.confirmedPreview || slot.preview);
         const mime = response.headers.get('content-type')?.split(';')[0];
         if (!response.ok || !['image/png','image/jpeg'].includes(mime))
-          throw Error('第 ' + slot.index + ' 张原图读取失败，请重试。');
-        zip.file(String(slot.index).padStart(2,'0') + '-' + slot.category + (mime === 'image/png' ? '.png' : '.jpg'), await response.arrayBuffer());
+          throw Error('第 ' + position + ' 张原图读取失败，请重试。');
+        zip.file(String(position).padStart(2,'0') + '-' + slot.category + (mime === 'image/png' ? '.png' : '.jpg'), await response.arrayBuffer());
       }
       const blob = await zip.generateAsync({type:'blob'});
       if (!isCurrent()) return;
@@ -1026,7 +1037,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     const heading = node('div', undefined, 'panel-heading');
     const description = node('div');
     description.append(node('h2', '生成图片'), node('p', (state.finished ? '已结束 · ' : '') + confirmationText(confirmed,totalSlots), 'muted'));
-    heading.append(description);
+    heading.append(description,modelPicker([id,'image',slot.index],'第 '+slotNumber(slot.index)+' 张'));
     panel.append(heading);
 
     const current = tasks.get('slot:'+active) || remote.find(item=>item.index===active);
@@ -1040,8 +1051,8 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     const rail = node('div', undefined, 'image-slots');
     rail.setAttribute('role', 'group');
     rail.setAttribute('aria-label', '选择图位');
-    for (const item of state.slots) {
-      const pick = button('第 ' + item.index + ' 张' + (hasConfirmedImage(item) ? ' ✓' : ''), () =>
+    for (const [offset,item] of state.slots.entries()) {
+      const pick = button('第 ' + (offset+1) + ' 张' + (hasConfirmedImage(item) ? ' ✓' : ''), () =>
         selectSlot(item.index, '.image-slots [aria-pressed="true"]'));
       pick.setAttribute('aria-pressed', String(item.index === active));
       const displayed = effectiveSlot(item);
@@ -1055,10 +1066,10 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
         continue;
       }
       const entry = node('div',undefined,'image-custom-slot');
-      const label = '删除第 ' + item.index + ' 张';
+      const label = '删除第 ' + (offset+1) + ' 张';
       const remove = button('', async () => {
         const confirmed = await confirmAction({
-          action:'删除', subject:'第 ' + item.index + ' 张 · 自由创作',
+          action:'删除', subject:'第 ' + (offset+1) + ' 张 · 自由创作',
           question:item.archived ? '删除项目中的图位和图稿？品类库中的已入库图片会保留。'
             : '删除此图位及其提示词和图片？',
           getOpener:()=>content.querySelector('[data-delete-slot="'+item.index+'"]')
@@ -1075,7 +1086,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
       rail.append(entry);
     }
     const more = button(tasks.has('addSlot') ? '添加中…' : '更多', () => mutate('addSlot', {}, more), 'image-add-slot');
-    more.title = state.finished ? '请先恢复生图' : '新增第 ' + (state.nextCustomSlot ?? state.slots.at(-1).index + 1) + ' 张，自由创作，无需参考图';
+    more.title = state.finished ? '请先恢复生图' : '新增第 ' + (state.slots.length + 1) + ' 张，自由创作，无需参考图';
     more.disabled = state.finished || ending() || tasks.has('addSlot');
     rail.append(more);
     panel.append(rail);
@@ -1100,7 +1111,7 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     };
     const typeField = node('label', undefined, 'field image-type-field');
     typeField.append(node('span','本张图片类型'), type);
-    editor.append(node('h3', '第 ' + active + ' 张 · ' + preset.title),
+    editor.append(node('h3', '第 ' + slotNumber(active) + ' 张 · ' + preset.title),
       node('p', (custom ? '' : '参考规则：') + preset.summary, 'muted slot-preset-hint'));
     if (!custom) editor.append(typeField);
 
@@ -1204,11 +1215,11 @@ export async function renderImageWorkbench({ id, content, actions, status, api, 
     const preview = node('div', undefined, 'image-preview');
     const previewTitle = node('h3');
     const shown = slot.preview || slot.confirmedPreview;
-    const frame = shown ? photoButton(shown, '第 ' + active + ' 张预览', {local:true}) : node('div', '等待生成预览', 'image-placeholder');
+    const frame = shown ? photoButton(shown, '第 ' + slotNumber(active) + ' 张预览', {local:true}) : node('div', '等待生成预览', 'image-placeholder');
     const approval = node('div', undefined, 'actions');
     const confirm = button('确认这张图', () => mutate('confirm', {index:active}, confirm), 'primary');
     confirm.dataset.focus = 'confirm';
-    const inventory = archive('archiveSlot', slot, '第 ' + active + ' 张成品图');
+    const inventory = archive('archiveSlot', slot, '第 ' + slotNumber(active) + ' 张成品图');
     approval.append(confirm, inventory);
     const nextSlot = state.slots.find(item=>item.index > slot.index);
     if (slot.confirmed && nextSlot)
